@@ -1,0 +1,1838 @@
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MEDIA_CACHE_TTL = 60 * 60 * 24 * 365;
+const BING_CACHE_TTL = 60 * 60 * 6;
+const HTML_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), geolocation=()'
+};
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov']);
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'weba']);
+export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    const domain = normalizeDomain(env.DOMAIN);
+    const DATABASE = env.DATABASE;
+    const USERNAME = env.USERNAME;
+    const PASSWORD = env.PASSWORD;
+    const adminPath = normalizeAdminPath(env.ADMIN_PATH);
+    const enableAuth = env.ENABLE_AUTH === 'true';
+    const TG_BOT_TOKEN = env.TG_BOT_TOKEN;
+    const TG_CHAT_ID = env.TG_CHAT_ID;
+    if (!DATABASE || !domain || !TG_BOT_TOKEN || !TG_CHAT_ID) {
+      return jsonResponse({ error: '服务未完成配置，请检查 DATABASE、DOMAIN、TG_BOT_TOKEN、TG_CHAT_ID。' }, 500);
+    }
+    const slotPageMatch = pathname.match(/^\/q\/([^/]+)$/);
+    if (slotPageMatch) {
+      const slotId = slotPageMatch[1];
+      if (request.method === 'POST') return await handleQrSlotUpload(request, DATABASE, slotId, domain, TG_BOT_TOKEN, TG_CHAT_ID);
+      if (request.method === 'GET' || request.method === 'HEAD') return await handleQrSlotPage(DATABASE, slotId, domain);
+      return methodNotAllowed('GET, HEAD, POST');
+    }
+    if (pathname === '/qr' || pathname === '/qr/') {
+      if (!authenticate(request, USERNAME, PASSWORD)) return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+      if (request.method === 'GET' || request.method === 'HEAD') return await handleQrManagePage(DATABASE, domain);
+      return methodNotAllowed('GET, HEAD');
+    }
+    if (pathname === '/qr/slots') {
+      if (!authenticate(request, USERNAME, PASSWORD)) return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+      if (request.method === 'POST') return await handleCreateQrSlot(DATABASE, domain, request);
+      if (request.method === 'GET' || request.method === 'HEAD') return await handleListQrSlots(DATABASE, domain, request);
+      return methodNotAllowed('GET, POST');
+    }
+    const slotApiMatch = pathname.match(/^\/qr\/slots\/([^/]+)$/);
+    if (slotApiMatch) {
+      if (request.method === 'DELETE') {
+        if (!authenticate(request, USERNAME, PASSWORD)) return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+        return await handleDeleteQrSlot(DATABASE, slotApiMatch[1]);
+      }
+      return methodNotAllowed('DELETE');
+    }
+    switch (pathname) {
+      case '/':
+        return await handleRootRequest(request, USERNAME, PASSWORD, enableAuth);
+      case `/${adminPath}`:
+        return await handleAdminRequest(DATABASE, request, USERNAME, PASSWORD);
+      case '/upload':
+        return request.method === 'POST' ? await handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) : methodNotAllowed('POST');
+      case '/bing-images':
+        return request.method === 'GET' ? handleBingImagesRequest(request) : methodNotAllowed('GET');
+      case '/delete-images':
+        return handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD);
+      default:
+        return request.method === 'GET' || request.method === 'HEAD' ? await handleImageRequest(request, DATABASE, TG_BOT_TOKEN) : methodNotAllowed('GET, HEAD');
+    }
+  }
+};
+function authenticate(request, USERNAME, PASSWORD) {
+  const authHeader = request.headers.get('Authorization');
+  if (!authHeader) return false;
+  return isValidCredentials(authHeader, USERNAME, PASSWORD);
+}
+async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed('GET, HEAD');
+  }
+  const cache = caches.default;
+  const cacheKey = new Request(request.url);
+  if (enableAuth) {
+      if (!authenticate(request, USERNAME, PASSWORD)) {
+          return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+      }
+  }
+  const cachedResponse = await cache.match(cacheKey);
+  if (cachedResponse) {
+      return cachedResponse;
+  }
+  const response = new Response(`
+  <!DOCTYPE html>
+  <html lang="zh-CN">
+  <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="万物-基于Workers的万物服务">
+  <meta name="keywords" content="万物,Workers万物, Cloudflare, Workers,telegra.ph, 万物">
+  <title>万物-基于Workers的万物服务</title>
+  <link rel="icon" href="https://p1.meituan.net/csc/c195ee91001e783f39f41ffffbbcbd484286.ico" type="image/x-icon">
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="preconnect" href="https://cn.bing.com">
+  <link href="https://stackpath.bootstrapcdn.com/bootstrap/4.6.1/css/bootstrap.min.css" rel="stylesheet" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-fileinput/css/fileinput.min.css" rel="stylesheet" />
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/toastr.js/2.1.4/toastr.min.css" rel="stylesheet" />
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css" type="text/css" rel="stylesheet" />
+  <style>
+      body {
+          margin: 0;
+          display: flex;
+          justify-content: center;
+          align-items: center;
+          height: 100vh;
+          position: relative;
+      }
+      .background {
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 100%;
+          height: 100%;
+          background-size: cover;
+          z-index: -1;
+          transition: opacity 1s ease-in-out;
+          opacity: 1;
+      }
+      .card {
+          background-color: rgba(255, 255, 255, 0.8);
+          border: none;
+          border-radius: 10px;
+          box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+          padding: 20px;
+          width: 90%;
+          max-width: 400px;
+          text-align: center;
+          margin: 0 auto;
+          position: relative;
+      }
+      .uniform-height {
+          margin-top: 20px;
+      }
+      #viewCacheBtn {
+          position: absolute;
+          top: 10px;
+          right: 10px;
+          background: none;
+          border: none;
+          color: rgba(0, 0, 0, 0.1);
+          cursor: pointer;
+          font-size: 24px;
+          transition: color 0.3s ease;
+      }
+      #viewCacheBtn:hover {
+          color: rgba(0, 0, 0, 0.4);
+      }
+      #cacheContent {
+          margin-top: 20px;
+          max-height: 200px;
+          border-radius: 5px;
+          overflow-y: auto;
+      }
+      .cache-title {
+          text-align: left;
+          margin-bottom: 10px;
+      }
+      .cache-item {
+          display: block;
+          cursor: pointer;
+          border-radius: 4px;
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+          transition: background-color 0.3s ease;
+          text-align: left;
+          padding: 10px;
+      }
+      .cache-item:hover {
+          background-color: #e9ecef;
+      }
+      .project-link {
+          font-size: 14px;
+          text-align: center;
+          margin-top: 5px;
+          margin-bottom: 0;
+      }
+      textarea.form-control {
+          max-height: 200px;
+          overflow-y: hidden;
+          resize: none;
+      }
+      .rec-wrap {
+          margin-top: 14px;
+          padding-top: 12px;
+          border-top: 1px dashed rgba(0, 0, 0, 0.12);
+      }
+      .rec-tip {
+          font-size: 12px;
+          color: rgba(0, 0, 0, 0.45);
+          margin-bottom: 10px;
+      }
+      .rec-btn {
+          width: 100%;
+          border: none;
+          border-radius: 999px;
+          padding: 14px 10px;
+          font-size: 16px;
+          background: rgba(0, 0, 0, 0.05);
+          color: rgba(0, 0, 0, 0.75);
+          cursor: pointer;
+          outline: none;
+          touch-action: none;
+          user-select: none;
+          -webkit-user-select: none;
+          transition: background 0.2s, transform 0.1s;
+      }
+      .rec-btn i {
+          margin-right: 8px;
+      }
+      .rec-btn.recording {
+          background: #e74c3c;
+          color: #fff;
+          animation: recPulse 1s ease-in-out infinite;
+      }
+      @keyframes recPulse {
+          0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(231, 76, 60, 0.5); }
+          50% { transform: scale(1.02); box-shadow: 0 0 0 10px rgba(231, 76, 60, 0); }
+      }
+      .rec-time {
+          font-size: 13px;
+          color: #e74c3c;
+          min-height: 18px;
+          margin-top: 8px;
+          font-variant-numeric: tabular-nums;
+      }
+      .rec-error {
+          font-size: 12px;
+          color: #e74c3c;
+          min-height: 14px;
+          margin-top: 4px;
+      }
+      .rec-ok {
+          font-size: 12px;
+          color: #27ae60;
+          min-height: 14px;
+          margin-top: 4px;
+      }
+  </style>
+</head>
+<body>
+  <div class="background" id="background"></div>
+  <div class="card">
+      <div class="title">万物皆可</div>
+      <button type="button" class="btn" id="viewCacheBtn" title="查看历史记录"><i class="fas fa-clock"></i></button>
+      <div class="card-body">
+          <form id="uploadForm" action="/upload" method="post" enctype="multipart/form-data">
+              <div class="file-input-container">
+                  <input id="fileInput" name="file" type="file" class="form-control-file" data-browse-on-zone-click="true" multiple>
+              </div>
+              <div class="rec-wrap">
+                  <div class="rec-tip"><i class="fas fa-microphone-alt"></i> 点击开始录音，再次点击结束并自动上传语音</div>
+                  <button type="button" class="rec-btn" id="recBtn">
+                      <i class="fas fa-microphone"></i><span id="recLabel">点击开始录音</span>
+                  </button>
+                  <div class="rec-time" id="recTime"></div>
+                  <div class="rec-error" id="recError"></div>
+                  <div class="rec-ok" id="recOk"></div>
+              </div>
+              <div class="form-group mb-3 uniform-height" style="display: none;">
+                  <button type="button" class="btn btn-light mr-2" id="urlBtn">URL</button>
+                  <button type="button" class="btn btn-light mr-2" id="bbcodeBtn">BBCode</button>
+                  <button type="button" class="btn btn-light" id="markdownBtn">Markdown</button>
+              </div>
+              <div class="form-group mb-3 uniform-height" style="display: none;">
+                  <textarea class="form-control" id="fileLink" readonly></textarea>
+              </div>
+              <div id="cacheContent" style="display: none;"></div>
+          </form>
+      </div>
+      <p class="project-link"> GitHub - <a href="https://github.com/QDwbd" target="_blank" rel="noopener noreferrer">qing</a> &nbsp;|&nbsp; <a href="/qr" rel="noopener noreferrer">二维码</a></p>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js" type="application/javascript"></script>
+      <script src="https://cdn.jsdelivr.net/npm/bootstrap-fileinput/js/fileinput.min.js" type="application/javascript"></script>
+      <script src="https://cdn.jsdelivr.net/npm/bootstrap-fileinput/js/locales/zh.min.js" type="application/javascript"></script>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/toastr.js/2.1.4/toastr.min.js" type="application/javascript"></script>
+      <script>
+      async function fetchBingImages() {
+        try {
+          const response = await fetch('/bing-images');
+          if (!response.ok) return [];
+          const data = await response.json();
+          return Array.isArray(data.data) ? data.data.map(image => image.url).filter(Boolean) : [];
+        } catch (error) {
+          console.warn('背景图获取失败:', error);
+          return [];
+        }
+      }
+      async function setBackgroundImages() {
+        const images = await fetchBingImages();
+        const backgroundDiv = document.getElementById('background');
+        if (images.length === 0) {
+          backgroundDiv.style.background = 'linear-gradient(135deg, #e0f2fe 0%, #f8fafc 100%)';
+          return;
+        }
+        backgroundDiv.style.backgroundImage = 'url(' + images[0] + ')';
+        let index = 0;
+        let currentBackgroundDiv = backgroundDiv;
+        setInterval(() => {
+          const nextIndex = (index + 1) % images.length;
+          const nextBackgroundDiv = document.createElement('div');
+          nextBackgroundDiv.className = 'background next';
+          nextBackgroundDiv.style.backgroundImage = 'url(' + images[nextIndex] + ')';
+          document.body.appendChild(nextBackgroundDiv);
+          nextBackgroundDiv.style.opacity = 0;
+          setTimeout(() => {
+            nextBackgroundDiv.style.opacity = 1;
+          }, 50);
+          setTimeout(() => {
+            document.body.removeChild(currentBackgroundDiv);
+            currentBackgroundDiv = nextBackgroundDiv;
+            index = nextIndex;
+          }, 1000);
+        }, 5000);
+      }
+      $(document).ready(function() {
+        let originalImageURLs = [];
+        let isCacheVisible = false;
+        initFileInput();
+        setBackgroundImages();
+        function initFileInput() {
+          $("#fileInput").fileinput({
+            theme: 'fa',
+            language: 'zh',
+            browseClass: "btn btn-primary",
+            removeClass: "btn btn-danger",
+            showUpload: false,
+            showPreview: false,
+          }).on('filebatchselected', handleFileSelection)
+            .on('fileclear', handleFileClear);
+        }
+        async function handleFileSelection() {
+          const files = $('#fileInput')[0].files;
+          for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const fileHash = await calculateFileHash(file);
+            const cachedData = getCachedData(fileHash);
+            if (cachedData) {
+                handleCachedFile(cachedData);
+            } else {
+                await uploadFile(file, fileHash);
+            }
+          }
+        }
+        function getCachedData(fileHash) {
+            const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
+            return cacheData.find(item => item.hash === fileHash);
+        }
+        function handleCachedFile(cachedData) {
+            if (!originalImageURLs.includes(cachedData.url)) {
+                originalImageURLs.push(cachedData.url);
+                updateFileLinkDisplay();
+                toastr.info('已从缓存中读取数据');
+            }
+        }
+        function updateFileLinkDisplay() {
+            $('#fileLink').val(originalImageURLs.join('\\n\\n'));
+            $('.form-group').show();
+            adjustTextareaHeight($('#fileLink')[0]);
+        }
+        async function calculateFileHash(file) {
+          const arrayBuffer = await file.arrayBuffer();
+          const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
+          const hashArray = Array.from(new Uint8Array(hashBuffer));
+          return hashArray.map(byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+        function isFileInCache(fileHash) {
+          const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
+          return cacheData.some(item => item.hash === fileHash);
+        }
+        async function uploadFile(file, fileHash) {
+          try {
+            toastr.info('上传中...', '', { timeOut: 0 });
+            const interfaceInfo = {
+              acceptTypes: 'image/*,video/*,audio/*',
+              maxFileSize: ${MAX_FILE_SIZE},
+            };
+            const acceptedTypes = interfaceInfo.acceptTypes.split(',');
+            const isAcceptedType = acceptedTypes.some(type => {
+              return type.includes('*') ? file.type.startsWith(type.split('/')[0]) : file.type === type;
+            });
+            if (!isAcceptedType) {
+              toastr.error('仅支持图片、视频或音频格式的文件。');
+              return;
+            }
+            if (file.size > interfaceInfo.maxFileSize) {
+              toastr.error('文件必须≤20MB');
+              return;
+            }
+            const formData = new FormData($('#uploadForm')[0]);
+            formData.set('file', file, file.name);
+            const uploadResponse = await fetch('/upload', { method: 'POST', body: formData });
+            const responseData = await handleUploadResponse(uploadResponse);
+            if (responseData.error) {
+              toastr.error(responseData.error);
+            } else {
+              originalImageURLs.push(responseData.data);
+              $('#fileLink').val(originalImageURLs.join('\\n\\n'));
+              $('.form-group').show();
+              adjustTextareaHeight($('#fileLink')[0]);
+              toastr.success('文件上传成功！');
+              saveToLocalCache(responseData.data, file.name, fileHash);
+            }
+          } catch (error) {
+            console.error('处理文件时出现错误:', error);
+            const msg = (error && error.message) ? '文件处理失败：' + error.message : '文件处理失败！';
+            $('#fileLink').val(msg);
+            toastr.error(msg);
+          } finally {
+            toastr.clear();
+          }
+        }
+        async function handleUploadResponse(response) {
+          const text = await response.text();
+          let data = null;
+          try { data = JSON.parse(text); } catch (e) { data = null; }
+          if (response.ok) {
+            return data || { error: '服务返回异常，未收到有效数据' };
+          }
+          const reason = (data && data.error) || ('服务返回错误(HTTP ' + response.status + ')：' + (text || '(空)').slice(0, 300));
+          return { error: reason };
+        }
+        $(document).on('paste', async function(event) {
+          const clipboardData = event.originalEvent.clipboardData;
+          if (clipboardData && clipboardData.items) {
+            for (let i = 0; i < clipboardData.items.length; i++) {
+              const item = clipboardData.items[i];
+              if (item.kind === 'file') {
+                const pasteFile = item.getAsFile();
+                const dataTransfer = new DataTransfer();
+                const existingFiles = $('#fileInput')[0].files;
+                for (let j = 0; j < existingFiles.length; j++) {
+                  dataTransfer.items.add(existingFiles[j]);
+                }
+                dataTransfer.items.add(pasteFile);
+                $('#fileInput')[0].files = dataTransfer.files;
+                $('#fileInput').trigger('change');
+                break;
+              }
+            }
+          }
+        });
+        $('#urlBtn, #bbcodeBtn, #markdownBtn').on('click', function() {
+          const fileLinks = originalImageURLs.map(url => url.trim()).filter(url => url !== '');
+          if (fileLinks.length > 0) {
+            let formattedLinks = '';
+            switch ($(this).attr('id')) {
+              case 'urlBtn':
+                formattedLinks = fileLinks.join('\\n\\n');
+                break;
+              case 'bbcodeBtn':
+                formattedLinks = fileLinks.map(url => '[img]' + url + '[/img]').join('\\n\\n');
+                break;
+              case 'markdownBtn':
+                formattedLinks = fileLinks.map(url => '![image](' + url + ')').join('\\n\\n');
+                break;
+              default:
+                formattedLinks = fileLinks.join('\\n');
+            }
+            $('#fileLink').val(formattedLinks);
+            adjustTextareaHeight($('#fileLink')[0]);
+            copyToClipboardWithToastr(formattedLinks);
+          }
+        });
+        function handleFileClear(event) {
+          $('#fileLink').val('');
+          adjustTextareaHeight($('#fileLink')[0]);
+          hideButtonsAndTextarea();
+          originalImageURLs = [];
+        }
+        function adjustTextareaHeight(textarea) {
+          textarea.style.height = '1px';
+          textarea.style.height = (textarea.scrollHeight > 200 ? 200 : textarea.scrollHeight) + 'px';
+          if (textarea.scrollHeight > 200) {
+            textarea.style.overflowY = 'auto';
+          } else {
+            textarea.style.overflowY = 'hidden';
+          }
+        }
+        function copyToClipboardWithToastr(text) {
+          const input = document.createElement('textarea');
+          input.value = text;
+          document.body.appendChild(input);
+          input.select();
+          document.execCommand('copy');
+          document.body.removeChild(input);
+          toastr.success('已复制到剪贴板', '', { timeOut: 300 });
+        }
+        function hideButtonsAndTextarea() {
+          $('#urlBtn, #bbcodeBtn, #markdownBtn, #fileLink').parent('.form-group').hide();
+        }
+        function saveToLocalCache(url, fileName, fileHash) {
+          const timestamp = new Date().toLocaleString('zh-CN', { hour12: false });
+          const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
+          cacheData.push({ url, fileName, hash: fileHash, timestamp });
+          localStorage.setItem('uploadCache', JSON.stringify(cacheData));
+        }
+        $('#viewCacheBtn').on('click', function() {
+          const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
+          const cacheContent = $('#cacheContent');
+          cacheContent.empty();
+          if (isCacheVisible) {
+            cacheContent.hide();
+            $('#fileLink').val('');
+            $('#fileLink').parent('.form-group').hide();
+            isCacheVisible = false;
+          } else {
+            if (cacheData.length > 0) {
+              cacheData.reverse();
+              cacheData.forEach((item) => {
+                const listItem = $('<div class="cache-item"></div>')
+                  .text(item.timestamp + ' - ' + item.fileName)
+                  .data('url', item.url);
+                cacheContent.append(listItem);
+                cacheContent.append('<br>');
+              });
+              cacheContent.show();
+            } else {
+              cacheContent.append('<div>还没有记录哦！</div>').show();
+            }
+            isCacheVisible = true;
+          }
+        });
+        $(document).on('click', '.cache-item', function() {
+          const url = $(this).data('url');
+          originalImageURLs = [];
+          $('#fileLink').val('');
+          originalImageURLs.push(url);
+          $('#fileLink').val(originalImageURLs.map(url => url.trim()).join('\\n\\n'));
+          $('.form-group').show();
+          adjustTextareaHeight($('#fileLink')[0]);
+        });
+      });
+    </script>    
+<script>
+(function () {
+  var btn = document.getElementById('recBtn');
+  if (!btn) { return; }
+  var label = document.getElementById('recLabel');
+  var timeEl = document.getElementById('recTime');
+  var errEl = document.getElementById('recError');
+  var okEl = document.getElementById('recOk');
+  var state = { stream: null, mr: null, chunks: [], start: 0, timer: null, rec: false, starting: false, mime: '', ignore: false };
+  function setErr(t) { if (errEl) { errEl.textContent = t || ''; } }
+  function setOk(t) { if (okEl) { okEl.textContent = t || ''; } }
+  function resetUI() {
+    btn.classList.remove('recording');
+    if (label) { label.textContent = '点击开始录音'; }
+    if (timeEl) { timeEl.textContent = ''; }
+  }
+  function secsText(ms) {
+    var s = Math.floor(ms / 1000), m = Math.floor(s / 60);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return p(m) + ':' + p(s % 60);
+  }
+  function pickMime() {
+    var list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+    if (!window.MediaRecorder) return '';
+    for (var i = 0; i < list.length; i++) {
+      if (window.MediaRecorder.isTypeSupported && window.MediaRecorder.isTypeSupported(list[i])) return list[i];
+    }
+    return '';
+  }
+  function beginRec() {
+    if (state.rec || state.starting) { return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setErr('当前浏览器不支持录音，请更换最新版浏览器'); return;
+    }
+    if (!window.MediaRecorder) {
+      setErr('当前浏览器不支持录音(MediaRecorder)，请更换浏览器'); return;
+    }
+    setErr(''); setOk('');
+    state.starting = true;
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      state.starting = false;
+      var mime = pickMime();
+      var mr;
+      try { mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+      catch (e) {
+        try { mr = new MediaRecorder(stream); }
+        catch (e2) { stream.getTracks().forEach(function (t) { t.stop(); }); setErr('无法启动录音，请更换浏览器'); resetUI(); return; }
+      }
+      state.stream = stream; state.mr = mr;
+      state.mime = mr.mimeType || mime || 'audio/webm';
+      state.chunks = []; state.ignore = false;
+      mr.ondataavailable = function (e) { if (e.data && e.data.size > 0) { state.chunks.push(e.data); } };
+      mr.onstop = function () { finalizeRec(); };
+      try { mr.start(); } catch (e) { setErr('无法启动录音'); resetUI(); return; }
+      state.rec = true;
+      state.start = Date.now();
+      btn.classList.add('recording');
+      label.textContent = '正在录音，点击结束';
+      timeEl.textContent = '00:00';
+      clearInterval(state.timer);
+      state.timer = setInterval(function () {
+        if (!state.rec) { return; }
+        timeEl.textContent = secsText(Date.now() - state.start);
+        if (Date.now() - state.start >= 60000) {
+          timeEl.textContent = '01:00';
+          stopRec();
+        }
+      }, 200);
+    }).catch(function () {
+      state.starting = false;
+      setErr('无法访问麦克风，请允许麦克风权限后重试');
+      resetUI();
+    });
+  }
+  function cleanupStream() {
+    clearInterval(state.timer);
+    try { if (state.stream) { state.stream.getTracks().forEach(function (t) { t.stop(); }); } } catch (e) {}
+    state.mr = null; state.stream = null;
+  }
+  function extForMime(mime) {
+    var t = String(mime || '').toLowerCase();
+    if (t.indexOf('mp4') >= 0) return 'm4a';
+    if (t.indexOf('ogg') >= 0) return 'ogg';
+    if (t.indexOf('webm') >= 0) return 'weba';
+    return 'wav';
+  }
+  function finalizeRec() {
+    clearInterval(state.timer);
+    try { if (state.stream) { state.stream.getTracks().forEach(function (t) { t.stop(); }); } } catch (e) {}
+    state.mr = null; state.stream = null;
+    resetUI();
+    if (state.ignore) { state.ignore = false; state.chunks = []; setErr('已取消录音'); return; }
+    var dur = Date.now() - state.start;
+    var parts = state.chunks;
+    state.chunks = [];
+    if (dur < 800 || parts.length === 0) {
+      setErr('录音太短，请多录几秒再点击结束');
+      return;
+    }
+    try {
+      var type = state.mime || 'audio/webm';
+      var blob = new Blob(parts, { type: type });
+      var ext = extForMime(type);
+      var file = new File([blob], 'voice_' + Date.now() + '.' + ext, { type: type });
+      if (file.size > ${MAX_FILE_SIZE}) { setErr('录音文件超过 20MB 上限，请缩短录音时长'); return; }
+      uploadVoiceFile(file);
+    } catch (ex) {
+      setErr('录音处理失败：' + (ex && ex.message ? ex.message : ex));
+    }
+  }
+  function uploadVoiceFile(file) {
+    setErr(''); setOk('正在上传语音…');
+    var link = document.getElementById('fileLink');
+    var before = link ? (link.value || '').length : 0;
+    try {
+      var dt = new DataTransfer();
+      dt.items.add(file);
+      var input = document.getElementById('fileInput');
+      input.files = dt.files;
+      if (window.jQuery) { window.jQuery(input).trigger('change'); } else { input.dispatchEvent(new Event('change', { bubbles: true })); }
+    } catch (e) {
+      setErr('无法自动上传，请改用上传按钮选择音频文件'); setOk(''); return;
+    }
+    var started = Date.now();
+    var iv = setInterval(function () {
+      var val = link ? (link.value || '') : '';
+      if (val.length > before) {
+        clearInterval(iv);
+        if (val.indexOf('失败') >= 0) { setOk(''); } else { setOk('上传完成 ✓'); }
+      } else if (Date.now() - started > 20000) {
+        clearInterval(iv); setOk('');
+      }
+    }, 250);
+  }
+  function stopRec() {
+    if (!state.rec) { resetUI(); return; }
+    state.rec = false;
+    clearInterval(state.timer);
+    if (state.mr && state.mr.state !== 'inactive') { try { state.mr.stop(); } catch (e) {} }
+    else { finalizeRec(); }
+  }
+  function toggleRec() {
+    if (state.rec) { stopRec(); }
+    else if (!state.starting) { beginRec(); }
+  }
+  btn.addEventListener('click', function (ev) {
+    ev.preventDefault();
+    toggleRec();
+  });
+})();
+</script>
+</body>
+</html>  
+`, { headers: { 'Content-Type': 'text/html;charset=UTF-8', 'Cache-Control': 'public, max-age=300', ...HTML_SECURITY_HEADERS } });
+  await cache.put(cacheKey, response.clone());
+  return response;
+}
+async function handleAdminRequest(DATABASE, request, USERNAME, PASSWORD) {
+  if (!authenticate(request, USERNAME, PASSWORD)) {
+    return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+  }
+  return await generateAdminPage(DATABASE);
+}
+function isValidCredentials(authHeader, USERNAME, PASSWORD) {
+  if (!USERNAME || !PASSWORD || !authHeader.startsWith('Basic ')) return false;
+  try {
+    const base64Credentials = authHeader.slice(6);
+    const separatorIndex = atob(base64Credentials).indexOf(':');
+    if (separatorIndex === -1) return false;
+    const credentials = atob(base64Credentials);
+    const username = credentials.slice(0, separatorIndex);
+    const password = credentials.slice(separatorIndex + 1);
+    return safeEqual(username, USERNAME) && safeEqual(password, PASSWORD);
+  } catch (error) {
+    return false;
+  }
+}
+function safeEqual(value, expected) {
+  if (value.length !== expected.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < value.length; i++) {
+    mismatch |= value.charCodeAt(i) ^ expected.charCodeAt(i);
+  }
+  return mismatch === 0;
+}
+function normalizeDomain(domain) {
+  return String(domain || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim();
+}
+function normalizeAdminPath(adminPath) {
+  return String(adminPath || 'admin').replace(/^\/+|\/+$/g, '') || 'admin';
+}
+function jsonResponse(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers }
+  });
+}
+function methodNotAllowed(allowedMethods) {
+  return new Response('Method Not Allowed', { status: 405, headers: { Allow: allowedMethods } });
+}
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[char]));
+}
+function getSafeFileExtension(file) {
+  const extension = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
+  const allowedExtensions = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'webm', 'mov', 'mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'weba']);
+  if (allowedExtensions.has(extension)) return extension;
+  if (file.type === 'image/jpeg') return 'jpg';
+  if (file.type === 'image/png') return 'png';
+  if (file.type === 'image/gif') return 'gif';
+  if (file.type === 'image/webp') return 'webp';
+  if (file.type === 'video/mp4') return 'mp4';
+  if (file.type === 'video/webm') return 'webm';
+  if (file.type === 'video/quicktime') return 'mov';
+  if (file.type === 'audio/mpeg') return 'mp3';
+  if (file.type === 'audio/wav' || file.type === 'audio/x-wav' || file.type === 'audio/wave') return 'wav';
+  if (file.type === 'audio/ogg' || file.type === 'application/ogg') return 'ogg';
+  if (file.type === 'audio/webm') return 'weba';
+  if (file.type === 'audio/mp4' || file.type === 'audio/x-m4a') return 'm4a';
+  if (file.type === 'audio/aac') return 'aac';
+  if (file.type === 'audio/flac') return 'flac';
+  if (file.type === 'audio/opus') return 'opus';
+  throw new Error('不支持的文件扩展名');
+}
+async function generateAdminPage(DATABASE) {
+  const mediaData = await fetchMediaData(DATABASE);
+  const mediaHtml = mediaData.map(({ url }) => {
+    const safeUrl = escapeHtml(url);
+    const fileExtension = url.split('.').pop().toLowerCase();
+    const timestamp = url.split('/').pop().split('.')[0];
+    const mediaType = VIDEO_EXTENSIONS.has(fileExtension) ? '视频' : (AUDIO_EXTENSIONS.has(fileExtension) ? '语音' : '图片');
+    return `
+    <div class="media-container" data-key="${safeUrl}" onclick="toggleImageSelection(this)">
+      <div class="media-type">${mediaType}</div>
+      ${mediaType === '视频' ? `
+        <video class="gallery-video" style="width: 100%; height: 100%; object-fit: contain;" data-src="${safeUrl}" controls>
+          <source src="" type="${fileExtension === 'webm' ? 'video/webm' : fileExtension === 'mov' ? 'video/quicktime' : 'video/mp4'}">
+          您的浏览器不支持视频标签。
+        </video>
+      ` : mediaType === '语音' ? `
+        <audio class="gallery-video" controls preload="none" src="${safeUrl}" style="width: 100%; height: 100%; object-fit: contain;">
+          您的浏览器不支持音频标签。
+        </audio>
+      ` : `
+        <img class="gallery-image lazy" data-src="${safeUrl}" alt="Image">
+      `}
+      <div class="upload-time">上传时间: ${new Date(parseInt(timestamp)).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</div>
+    </div>
+    `;
+  }).join('');
+  const html = `
+  <!DOCTYPE html>
+  <html>
+  <head>
+    <title>图库</title>
+    <link rel="icon" href="https://p1.meituan.net/csc/c195ee91001e783f39f41ffffbbcbd484286.ico" type="image/x-icon">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+      body {
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        background-color: #f4f4f4;
+        margin: 0;
+        padding: 20px;
+      }
+      .header {
+        position: sticky;
+        top: 0;
+        background-color: #ffffff;
+        z-index: 1000;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 20px;
+        padding: 15px 20px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        border-radius: 8px;
+        flex-wrap: wrap;
+      }
+      .header-left {
+        flex: 1;
+      }
+      .header-right {
+        display: flex;
+        gap: 10px;
+        justify-content: flex-end;
+        flex: 1;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+      }
+      .gallery {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+        gap: 16px;
+      }
+      .media-container {
+        position: relative;
+        overflow: hidden;
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+        aspect-ratio: 1 / 1;
+        transition: transform 0.3s, box-shadow 0.3s;
+      }
+      .media-type {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        background-color: rgba(0, 0, 0, 0.7);
+        color: white;
+        padding: 5px;
+        border-radius: 5px;
+        font-size: 14px;
+        z-index: 10;
+        cursor: pointer;
+      }
+      .upload-time {
+        position: absolute;
+        bottom: 10px;
+        left: 10px;
+        background-color: rgba(255, 255, 255, 0.7);
+        padding: 5px;
+        border-radius: 5px;
+        color: #000;
+        font-size: 14px;
+        z-index: 10;
+        display: none;
+      }
+      .media-container:hover {
+        transform: scale(1.05);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+      }
+      .gallery-image {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        transition: opacity 0.3s;
+        opacity: 0;
+      }
+      .gallery-image.loaded {
+        opacity: 1;
+      }
+      .media-container.selected {
+        border: 2px solid #007bff;
+        background-color: rgba(0, 123, 255, 0.1);
+      }
+      .footer {
+        margin-top: 20px;
+        text-align: center;
+        font-size: 18px;
+        color: #555;
+      }
+      .delete-button, .copy-button {
+        background-color: #ff4d4d;
+        color: white;
+        border: none;
+        border-radius: 5px;
+        padding: 10px 15px;
+        cursor: pointer;
+        transition: background-color 0.3s;
+        width: auto;
+      }
+      .delete-button:hover, .copy-button:hover {
+        background-color: #ff1a1a;
+      }
+      .hidden {
+        display: none;
+      }
+      .dropdown {
+        position: relative;
+        display: inline-block;
+      }
+      .dropdown-content {
+        display: none;
+        position: absolute;
+        background-color: #f9f9f9;
+        min-width: 160px;
+        box-shadow: 0px 8px 16px 0px rgba(0,0,0,0.2);
+        z-index: 1;
+        border-radius: 8px;
+        box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+      }
+      .dropdown-content button {
+        color: black;
+        padding: 12px 16px;
+        text-decoration: none;
+        display: block;
+        background: none;
+        border: none;
+        width: 100%;
+        text-align: left;
+      }
+      .dropdown-content button:hover {
+        background-color: #f1f1f1;
+      }
+      .dropdown:hover .dropdown-content {
+        display: block;
+      }
+      @media (max-width: 768px) {
+        .header-left, .header-right {
+          flex: 1 1 100%;
+          justify-content: flex-start;
+        }
+        .header-right {
+          margin-top: 10px;
+        }
+        .gallery {
+          grid-template-columns: repeat(2, 1fr);
+        }
+      }
+    </style>
+    <script>
+    let selectedCount = 0;
+    const selectedKeys = new Set();
+    let isAllSelected = false;
+    function toggleImageSelection(container) {
+      const key = container.getAttribute('data-key');
+      container.classList.toggle('selected');
+      const uploadTime = container.querySelector('.upload-time');
+      if (container.classList.contains('selected')) {
+        selectedKeys.add(key);
+        selectedCount++;
+        uploadTime.style.display = 'block';
+      } else {
+        selectedKeys.delete(key);
+        selectedCount--;
+        uploadTime.style.display = 'none';
+      }
+      updateDeleteButton();
+    }
+    function updateDeleteButton() {
+      const deleteButton = document.getElementById('delete-button');
+      const countDisplay = document.getElementById('selected-count');
+      countDisplay.textContent = selectedCount;
+      const headerRight = document.querySelector('.header-right');
+      if (selectedCount > 0) {
+        headerRight.classList.remove('hidden');
+      } else {
+        headerRight.classList.add('hidden');
+      }
+    }
+    async function deleteSelectedImages() {
+      if (selectedKeys.size === 0) return;
+      const confirmation = confirm('你确定要删除选中的媒体文件吗？此操作无法撤回。');
+      if (!confirmation) return;
+      const response = await fetch('/delete-images', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(Array.from(selectedKeys))
+      });
+      if (response.ok) {
+        alert('选中的媒体已删除');
+        location.reload();
+      } else {
+        alert('删除失败');
+      }
+    }
+    function copyFormattedLinks(format) {
+      const urls = Array.from(selectedKeys).map(url => url.trim()).filter(url => url !== '');
+      let formattedLinks = '';
+      switch (format) {
+        case 'url':
+          formattedLinks = urls.join('\\n\\n');
+          break;
+        case 'bbcode':
+          formattedLinks = urls.map(url => '[img]' + url + '[/img]').join('\\n\\n');
+          break;
+        case 'markdown':
+          formattedLinks = urls.map(url => '![image](' + url + ')').join('\\n\\n');
+          break;
+      }
+      navigator.clipboard.writeText(formattedLinks).then(() => {
+        alert('复制成功');
+      }).catch((err) => {
+        alert('复制失败');
+      });
+    }
+    function selectAllImages() {
+      const mediaContainers = document.querySelectorAll('.media-container');
+      if (isAllSelected) {
+        mediaContainers.forEach(container => {
+          container.classList.remove('selected');
+          const key = container.getAttribute('data-key');
+          selectedKeys.delete(key);
+          container.querySelector('.upload-time').style.display = 'none';
+        });
+        selectedCount = 0;
+      } else {
+        mediaContainers.forEach(container => {
+          if (!container.classList.contains('selected')) {
+            container.classList.add('selected');
+            const key = container.getAttribute('data-key');
+            selectedKeys.add(key);
+            selectedCount++;
+            container.querySelector('.upload-time').style.display = 'block';
+          }
+        });
+      }
+      isAllSelected = !isAllSelected;
+      updateDeleteButton();
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      const mediaContainers = document.querySelectorAll('.media-container[data-key]');
+      const options = {
+        root: null,
+        rootMargin: '0px',
+        threshold: 0.1
+      };
+      const mediaObserver = new IntersectionObserver((entries, observer) => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            const container = entry.target;
+            const mediaType = container.querySelector('.media-type').textContent;
+            if (mediaType === '视频') {
+              const video = container.querySelector('video');
+              if (video && !video.src) {
+                video.src = video.dataset.src;
+                video.load();
+              }
+            } else {
+              const img = container.querySelector('img');
+              if (img && !img.src) {
+                img.src = img.dataset.src;
+                img.onload = () => img.classList.add('loaded');
+              }
+            }
+            observer.unobserve(container);
+          }
+        });
+      }, options);
+      mediaContainers.forEach(container => {
+        mediaObserver.observe(container);
+      });
+    });
+  </script>
+  </head>
+  <body>
+    <div class="header">
+      <div class="header-left">
+        <span>媒体文件 ${mediaData.length} 个</span>
+        <span>已选中: <span id="selected-count">0</span>个</span>
+      </div>
+      <div class="header-right hidden">
+        <div class="dropdown">
+          <button class="copy-button">复制</button>
+          <div class="dropdown-content">
+            <button onclick="copyFormattedLinks('url')">URL</button>
+            <button onclick="copyFormattedLinks('bbcode')">BBCode</button>
+            <button onclick="copyFormattedLinks('markdown')">Markdown</button>
+          </div>
+        </div>
+        <button id="select-all-button" class="delete-button" onclick="selectAllImages()">全选</button>
+        <button id="delete-button" class="delete-button" onclick="deleteSelectedImages()">删除</button>
+      </div>
+    </div>
+    <div class="gallery">
+      ${mediaHtml}
+    </div>
+    <div class="footer">
+      到底啦
+    </div>
+  </body>
+  </html>  
+  `;
+  return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', ...HTML_SECURITY_HEADERS } });
+}
+async function fetchMediaData(DATABASE) {
+  const result = await DATABASE.prepare('SELECT url, fileId FROM media').all();
+  const mediaData = result.results.map(row => {
+    const timestamp = parseInt(row.url.split('/').pop().split('.')[0]);
+    return { fileId: row.fileId, url: row.url, timestamp: timestamp };
+  });
+  mediaData.sort((a, b) => b.timestamp - a.timestamp);
+  return mediaData.map(({ fileId, url }) => ({ fileId, url }));
+}
+async function handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
+  try {
+    if (enableAuth && !authenticate(request, USERNAME, PASSWORD)) {
+      return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+    }
+    const formData = await request.formData();
+    const file = formData.get('file');
+    const url = await uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID);
+    return jsonResponse({ data: url });
+  } catch (error) {
+    console.error('内部服务器错误:', error);
+    return jsonResponse({ error: error.message }, 400);
+  }
+}
+async function uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
+  if (!file || typeof file === 'string') throw new Error('缺少文件');
+  if (!file.type.startsWith('image/') && !file.type.startsWith('video/') && !file.type.startsWith('audio/')) throw new Error('仅支持图片、视频或音频格式的文件。');
+  if (file.size > MAX_FILE_SIZE) throw new Error('文件必须≤20MB');
+  const uploadFormData = new FormData();
+  uploadFormData.append("chat_id", TG_CHAT_ID);
+  uploadFormData.append("document", file);
+  const telegramResponse = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument`, { method: 'POST', body: uploadFormData });
+  if (!telegramResponse.ok) {
+    const errorData = await telegramResponse.json();
+    throw new Error(errorData.description || '上传到 Telegram 失败');
+  }
+  const responseData = await telegramResponse.json();
+  let fileId;
+  if (responseData.result.video) fileId = responseData.result.video.file_id;
+  else if (responseData.result.audio) fileId = responseData.result.audio.file_id;
+  else if (responseData.result.voice) fileId = responseData.result.voice.file_id;
+  else if (responseData.result.document) fileId = responseData.result.document.file_id;
+  else if (responseData.result.sticker) fileId = responseData.result.sticker.file_id;
+  else throw new Error('返回的数据中没有文件 ID');
+  const fileExtension = getSafeFileExtension(file);
+  const timestamp = Date.now();
+  const imageURL = `https://${domain}/${timestamp}.${fileExtension}`;
+  await DATABASE.prepare('INSERT INTO media (url, fileId) VALUES (?, ?) ON CONFLICT(url) DO NOTHING').bind(imageURL, fileId).run();
+  return imageURL;
+}
+async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN) {
+  const requestedUrl = request.url;
+  const cache = caches.default;
+  const cacheKey = new Request(requestedUrl);
+  const shouldUseCache = request.method === 'GET' && !request.headers.has('Range');
+  const cachedResponse = shouldUseCache ? await cache.match(cacheKey) : null;
+  if (cachedResponse) return cachedResponse;
+  const result = await DATABASE.prepare('SELECT fileId FROM media WHERE url = ?').bind(requestedUrl).first();
+  if (!result) {
+    const notFoundResponse = new Response('资源不存在', { status: 404 });
+    return notFoundResponse;
+  }
+  const fileId = result.fileId;
+  let filePath;
+  let attempts = 0;
+  const maxAttempts = 3;
+  while (attempts < maxAttempts) {
+    const getFilePath = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/getFile?file_id=${fileId}`);
+    if (!getFilePath.ok) {
+      return new Response('getFile请求失败', { status: 500 });
+    }
+    const fileData = await getFilePath.json();
+    if (fileData.ok && fileData.result.file_path) {
+      filePath = fileData.result.file_path;
+      break;
+    }
+    attempts++;
+  }
+  if (!filePath) {
+    const notFoundResponse = new Response('未找到FilePath', { status: 404 });
+    return notFoundResponse;
+  }
+  const getFileResponse = `https://api.telegram.org/file/bot${TG_BOT_TOKEN}/${filePath}`;
+  const telegramRequestHeaders = new Headers();
+  const rangeHeader = request.headers.get('Range');
+  if (rangeHeader) telegramRequestHeaders.set('Range', rangeHeader);
+  const response = await fetch(getFileResponse, { headers: telegramRequestHeaders });
+  if (!response.ok) {
+    return new Response('获取文件内容失败', { status: 500 });
+  }
+  const fileExtension = requestedUrl.split('.').pop().toLowerCase();
+  let contentType = 'text/plain';
+  if (fileExtension === 'jpg' || fileExtension === 'jpeg') contentType = 'image/jpeg';
+  if (fileExtension === 'png') contentType = 'image/png';
+  if (fileExtension === 'gif') contentType = 'image/gif';
+  if (fileExtension === 'webp') contentType = 'image/webp';
+  if (fileExtension === 'mp4') contentType = 'video/mp4';
+  if (fileExtension === 'webm') contentType = 'video/webm';
+  if (fileExtension === 'mov') contentType = 'video/quicktime';
+  if (fileExtension === 'mp3') contentType = 'audio/mpeg';
+  if (fileExtension === 'wav') contentType = 'audio/wav';
+  if (fileExtension === 'weba') contentType = 'audio/webm';
+  if (fileExtension === 'ogg' || fileExtension === 'oga') contentType = 'audio/ogg';
+  if (fileExtension === 'opus') contentType = 'audio/ogg';
+  if (fileExtension === 'm4a' || fileExtension === 'aac') contentType = 'audio/mp4';
+  if (fileExtension === 'flac') contentType = 'audio/flac';
+  const headers = new Headers(response.headers);
+  headers.set('Content-Type', contentType);
+  headers.set('Content-Disposition', 'inline');
+  headers.set('Cache-Control', `public, max-age=${MEDIA_CACHE_TTL}, immutable`);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  const responseToCache = new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, headers });
+  if (shouldUseCache && response.status === 200) {
+    await cache.put(cacheKey, responseToCache.clone());
+  }
+  return responseToCache;
+}
+async function handleBingImagesRequest(request) {
+  const cache = caches.default;
+  const cacheKey = new Request('https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=5');
+  const cachedResponse = await cache.match(cacheKey);
+  if (cachedResponse) return cachedResponse;
+  const res = await fetch(cacheKey);
+  if (!res.ok) {
+    return new Response('请求 Bing API 失败', { status: res.status });
+  }
+  const bingData = await res.json();
+  const images = bingData.images.map(image => ({ url: `https://cn.bing.com${image.url}` }));
+  const returnData = { status: true, message: "操作成功", data: images };
+  const response = new Response(JSON.stringify(returnData), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `public, max-age=${BING_CACHE_TTL}` } });
+  await cache.put(cacheKey, response.clone());
+  return response;
+}
+async function handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD) {
+  if (request.method !== 'POST') {
+    return methodNotAllowed('POST');
+  }
+  if (!authenticate(request, USERNAME, PASSWORD)) {
+    return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+  }
+  try {
+    const keysToDelete = await request.json();
+    if (!Array.isArray(keysToDelete) || keysToDelete.length === 0) {
+      return jsonResponse({ message: '没有要删除的项' }, 400);
+    }
+    if (keysToDelete.length > 100) {
+      return jsonResponse({ message: '单次最多删除 100 项' }, 400);
+    }
+    const placeholders = keysToDelete.map(() => '?').join(',');
+    const result = await DATABASE.prepare(`DELETE FROM media WHERE url IN (${placeholders})`).bind(...keysToDelete).run();
+    if (result.changes === 0) {
+      return jsonResponse({ message: '未找到要删除的项' }, 404);
+    }
+    const cache = caches.default;
+    for (const url of keysToDelete) {
+      const cacheKey = new Request(url);
+      const cachedResponse = await cache.match(cacheKey);
+      if (cachedResponse) {
+        await cache.delete(cacheKey);
+      }
+    }
+    return jsonResponse({ message: '删除成功' });
+  } catch (error) {
+    return jsonResponse({ error: '删除失败', details: error.message }, 500);
+  }
+}
+function newSlotId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+async function handleCreateQrSlot(DATABASE, domain, request) {
+  let count = 1;
+  if (request) {
+    try {
+      const text = await request.text();
+      if (text) {
+        const body = JSON.parse(text);
+        const n = parseInt(body.count, 10);
+        if (!isNaN(n)) count = n;
+      }
+    } catch (e) { /* 请求体无法解析时，按默认生成 1 个处理 */ }
+  }
+  if (!Number.isFinite(count)) count = 1;
+  count = Math.max(1, Math.min(50, Math.floor(count)));
+  const now = Date.now();
+  const created = [];
+  for (let i = 0; i < count; i++) {
+    const id = newSlotId();
+    await DATABASE.prepare('INSERT INTO qr_slots (id, url, created_at, updated_at) VALUES (?, NULL, ?, NULL)').bind(id, now + i).run();
+    created.push({ id: id, slotUrl: 'https://' + domain + '/q/' + id });
+  }
+  return jsonResponse({ ok: true, count: created.length, slots: created });
+}
+async function handleListQrSlots(DATABASE, domain, request) {
+  let page = 1, per = 50;
+  try {
+    if (request) {
+      const u = new URL(request.url);
+      const p = parseInt(u.searchParams.get('page'), 10);
+      const n = parseInt(u.searchParams.get('per'), 10);
+      if (!isNaN(p) && p >= 1) page = Math.floor(p);
+      if (!isNaN(n) && n >= 1 && n <= 200) per = Math.floor(n);
+    }
+  } catch (e) { /* 参数异常时使用默认值 */ }
+  const totalRow = await DATABASE.prepare('SELECT COUNT(*) AS c FROM qr_slots').first();
+  const total = (totalRow && totalRow.c) || 0;
+  const totalPages = Math.max(1, Math.ceil(total / per));
+  if (page > totalPages) page = totalPages;
+  const offset = (page - 1) * per;
+  const result = await DATABASE.prepare('SELECT id, url, created_at FROM qr_slots ORDER BY created_at DESC LIMIT ? OFFSET ?').bind(per, offset).all();
+  const slots = result.results.map(function (row) {
+    return { id: row.id, filled: !!row.url, url: row.url || null, slotUrl: 'https://' + domain + '/q/' + row.id };
+  });
+  return jsonResponse({ ok: true, total: total, page: page, per: per, totalPages: totalPages, slots: slots });
+}
+async function handleDeleteQrSlot(DATABASE, id) {
+  const row = await DATABASE.prepare('SELECT url FROM qr_slots WHERE id = ?').bind(id).first();
+  if (!row) return jsonResponse({ ok: false, error: '槽位不存在' }, 404);
+  await DATABASE.prepare('DELETE FROM qr_slots WHERE id = ?').bind(id).run();
+  let removedMedia = false;
+  if (row.url) {
+    await DATABASE.prepare('DELETE FROM media WHERE url = ?').bind(row.url).run();
+    removedMedia = true;
+    const cache = caches.default;
+    const cacheKey = new Request(row.url);
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) await cache.delete(cacheKey);
+  }
+  return jsonResponse({ ok: true, removedMedia: removedMedia });
+}
+async function handleQrSlotUpload(request, DATABASE, id, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
+  try {
+    const row = await DATABASE.prepare('SELECT url FROM qr_slots WHERE id = ?').bind(id).first();
+    if (!row) return jsonResponse({ error: '二维码不存在或已失效' }, 404);
+    if (row.url) return jsonResponse({ error: '该二维码已经对应了一个内容了，不能再次上传。' }, 400);
+    const formData = await request.formData();
+    const file = formData.get('file');
+    const url = await uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID);
+    await DATABASE.prepare('UPDATE qr_slots SET url = ?, updated_at = ? WHERE id = ?').bind(url, Date.now(), id).run();
+    return jsonResponse({ ok: true, url: url, slotUrl: 'https://' + domain + '/q/' + id });
+  } catch (error) {
+    return jsonResponse({ error: error.message }, 400);
+  }
+}
+async function handleQrSlotPage(DATABASE, slotId, domain) {
+  const row = await DATABASE.prepare('SELECT url FROM qr_slots WHERE id = ?').bind(slotId).first();
+  const headStyle = '<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>扫码照片</title><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f2f3f5;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}.box{background:#fff;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,.08);max-width:520px;width:100%;padding:24px;text-align:center;box-sizing:border-box}h2{margin:.2em 0 .4em;font-size:20px;color:#222}.sub{color:#888;font-size:13px;margin-bottom:16px}.media-wrap{overflow:hidden;border-radius:12px;background:#000;margin:0 0 16px}.media-wrap img,.media-wrap video{display:block;width:100%;max-height:70vh;object-fit:contain}.btn{display:inline-block;margin:6px 4px;padding:11px 18px;border-radius:8px;text-decoration:none;font-size:15px;background:#1a73e8;color:#fff;border:none;cursor:pointer}.btn.gray{background:#e9ecf0;color:#333}.link{color:#666;font-size:12px;word-break:break-all;margin-top:12px}input[type=file]{display:block;width:100%;padding:14px;box-sizing:border-box;border:2px dashed #c8cdd3;border-radius:12px;background:#fafbfc;cursor:pointer;font-size:15px;color:#333}#status{margin-top:14px;font-size:14px;color:#333;min-height:20px}.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;background:#e8f5e9;color:#2e7d32;margin-bottom:10px}</style>';
+  const head = '<!DOCTYPE html><html lang="zh-CN"><head>' + headStyle + '</head><body>';
+  const foot = '</body></html>';
+  if (!row) {
+    const html = head + '<div class="box"><h2>二维码不存在或已失效</h2><p class="sub">请让照片提供方重新生成一个新的二维码。</p></div>' + foot;
+    return new Response(html, { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...HTML_SECURITY_HEADERS } });
+  }
+  if (row.url) {
+    const safeUrl = escapeHtml(row.url);
+    const ext = row.url.split('.').pop().toLowerCase();
+    let media;
+    if (VIDEO_EXTENSIONS.has(ext)) {
+      media = '<video src="' + safeUrl + '" controls autoplay muted playsinline></video>';
+    } else if (AUDIO_EXTENSIONS.has(ext)) {
+      media = '<audio src="' + safeUrl + '" controls autoplay playsinline style="width:100%"></audio>';
+    } else {
+      media = '<img src="' + safeUrl + '" alt="照片">';
+    }
+    const html = head +
+      '<div class="box"><h2>这里的内容</h2>' +
+      '<span class="badge">扫码成功 · 查看照片 / 语音 / 视频</span>' +
+      '<div class="media-wrap">' + media + '</div>' +
+      '<p class="sub">再次扫描同一个二维码即可查看 / 分享这份内容</p>' +
+      '<a class="btn" href="' + safeUrl + '" target="_blank" rel="noopener">打开原文件</a>' +
+      '<div class="link">' + safeUrl + '</div>' +
+      '</div>' + foot;
+    return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...HTML_SECURITY_HEADERS } });
+  }
+  const html = head +
+    '<div class="box"><h2>向这个二维码传一张照片 / 一段语音 / 一段视频</h2>' +
+    '<p class="sub">每个二维码只能对应一份内容。上传后，再扫同一个二维码即可查看。</p>' +
+    '<input type="file" id="file" accept="image/*,video/*,audio/*">' +
+    '<div id="status"></div>' +
+    qrRecorderBlock() +
+    '<a class="btn gray" href="/">万物皆可</a>' +
+    '</div>' +
+    '<script>' +
+    'var input=document.getElementById("file");' +
+    'var statusEl=document.getElementById("status");' +
+    'input.addEventListener("change",function(){' +
+    'var file=input.files[0];if(!file){return;}' +
+    'var fd=new FormData();fd.append("file",file);' +
+    'statusEl.style.color="#333";statusEl.textContent="正在上传，请稍候…";input.disabled=true;' +
+    'fetch(location.pathname,{method:"POST",body:fd}).then(function(r){return r.json();}).then(function(j){' +
+    'if(j&&j.error){statusEl.style.color="#c00";statusEl.textContent="上传失败："+j.error;input.disabled=false;}' +
+    'else{statusEl.textContent="上传成功！正在刷新展示…";setTimeout(function(){location.href=location.pathname;},600);}' +
+    '}).catch(function(e){statusEl.style.color="#c00";statusEl.textContent="上传出错："+e;input.disabled=false;});' +
+    '});' +
+    '</script>' +
+    '<script>' + qrRecorderScript() + '</script>' + foot;
+  return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...HTML_SECURITY_HEADERS } });
+}
+function qrRecorderBlock() {
+  return `
+    <div class="recsep"></div>
+    <div class="rectip">也可以：点击下方按钮开始录音，再次点击结束并自动上传语音</div>
+    <button type="button" class="recbtn" id="recBtn"><span id="recLabel">点击开始录音</span></button>
+    <div class="rectime" id="recTime"></div>
+    <div class="recmsg" id="recMsg"></div>
+    <style>
+      .recsep{border-top:1px dashed #d3d9e0;margin:14px 0 10px}
+      .rectip{color:#999;font-size:12px;margin-bottom:8px}
+      .recbtn{display:block;width:100%;border:none;border-radius:999px;padding:13px 10px;font-size:15px;background:#eef2f6;color:#333;cursor:pointer;outline:none;touch-action:none;user-select:none;-webkit-user-select:none;font-family:inherit}
+      .recbtn.recording{background:#e74c3c;color:#fff}
+      .rectime{color:#e74c3c;font-size:13px;min-height:16px;margin-top:6px;font-variant-numeric:tabular-nums}
+      .recmsg{font-size:12px;min-height:14px;margin-top:4px}
+    </style>`;
+}
+function qrRecorderScript() {
+  return `(function(){
+    var btn=document.getElementById("recBtn");
+    if(!btn){return;}
+    var label=document.getElementById("recLabel");
+    var timeEl=document.getElementById("recTime");
+    var msgEl=document.getElementById("recMsg");
+    var rec={stream:null,mr:null,chunks:[],start:0,timer:null,on:false,starting:false,mime:"",ignore:false};
+    function setMsg(t,c){if(msgEl){msgEl.textContent=t||"";msgEl.style.color=c||"#c00";}}
+    function secs(ms){var s=Math.floor(ms/1000),m=Math.floor(s/60);function p(n){return (n<10?"0":"")+n;}return p(m)+":"+p(s%60);}
+    function resetUI(){btn.classList.remove("recording");label.textContent="点击开始录音";timeEl.textContent="";}
+    function stopTracks(){try{if(rec.stream){rec.stream.getTracks().forEach(function(t){t.stop();});}}catch(e){}rec.stream=null;rec.mr=null;}
+    function pickMime(){var l=["audio/webm;codecs=opus","audio/webm","audio/mp4","audio/ogg"];if(!window.MediaRecorder){return "";}for(var i=0;i<l.length;i++){if(window.MediaRecorder.isTypeSupported&&window.MediaRecorder.isTypeSupported(l[i])){return l[i];}}return "";}
+    function extFor(mime){var t=String(mime||"").toLowerCase();if(t.indexOf("mp4")>=0){return "m4a";}if(t.indexOf("ogg")>=0){return "ogg";}if(t.indexOf("webm")>=0){return "weba";}return "wav";}
+    function begin(){
+      if(rec.on||rec.starting){return;}
+      if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){setMsg("当前浏览器不支持录音");return;}
+      if(!window.MediaRecorder){setMsg("当前浏览器不支持录音(MediaRecorder)");return;}
+      setMsg("","");
+      rec.starting=true;
+      navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+        rec.starting=false;
+        var mime=pickMime(),mr;
+        try{mr=mime?new MediaRecorder(stream,{mimeType:mime}):new MediaRecorder(stream);}
+        catch(e){try{mr=new MediaRecorder(stream);}catch(e2){stopTracks();setMsg("无法启动录音，请更换浏览器");resetUI();return;}}
+        rec.stream=stream;rec.mr=mr;rec.mime=mr.mimeType||mime||"audio/webm";rec.chunks=[];rec.ignore=false;
+        mr.ondataavailable=function(e){if(e.data&&e.data.size>0){rec.chunks.push(e.data);}};
+        mr.onstop=function(){finalize();};
+        try{mr.start();}catch(e){setMsg("无法启动录音");resetUI();return;}
+        rec.on=true;rec.start=Date.now();
+        btn.classList.add("recording");label.textContent="正在录音，点击结束";timeEl.textContent="00:00";
+        clearInterval(rec.timer);
+        rec.timer=setInterval(function(){if(rec.on){timeEl.textContent=secs(Date.now()-rec.start);if(Date.now()-rec.start>=60000){timeEl.textContent="01:00";finish(false);}}},200);
+      }).catch(function(){rec.starting=false;setMsg("无法访问麦克风，请允许权限后重试");resetUI();});
+    }
+    function finish(cancel){
+      if(!rec.on){resetUI();return;}
+      rec.on=false;
+      if(cancel){rec.ignore=true;}
+      clearInterval(rec.timer);
+      if(rec.mr&&rec.mr.state!=="inactive"){try{rec.mr.stop();}catch(e){finalize();}}
+      else{finalize();}
+    }
+    function finalize(){
+      clearInterval(rec.timer);
+      stopTracks();
+      resetUI();
+      if(rec.ignore){rec.ignore=false;rec.chunks=[];setMsg("已取消录音");return;}
+      var dur=Date.now()-rec.start,parts=rec.chunks;rec.chunks=[];
+      if(dur<800||parts.length===0){setMsg("录音太短，请多录几秒再点击结束");return;}
+      try{
+        var type=rec.mime||"audio/webm";
+        var blob=new Blob(parts,{type:type});
+        var file=new File([blob],"voice_"+Date.now()+"."+extFor(type),{type:type});
+        if(file.size>20971520){setMsg("录音文件超过 20MB 上限，请缩短录音时长");return;}
+        setMsg("正在上传语音…","#333");btn.disabled=true;
+        var fd=new FormData();fd.append("file",file);
+        fetch(location.pathname,{method:"POST",body:fd}).then(function(r){return r.json();}).then(function(j){
+          if(j&&j.error){setMsg("上传失败："+j.error,"#c00");btn.disabled=false;}
+          else{setMsg("上传成功！正在刷新展示…","#2e7d32");setTimeout(function(){location.href=location.pathname;},600);}
+        }).catch(function(e){setMsg("上传出错："+e,"#c00");btn.disabled=false;});
+      }catch(ex){setMsg("录音处理失败","#c00");}
+    }
+    btn.addEventListener("click",function(ev){ev.preventDefault();if(rec.on){finish(false);}else if(!rec.starting){begin();}});
+  })();`;
+}
+async function handleQrManagePage(DATABASE, domain) {
+  const page = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>万物皆可</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f2f3f5;margin:0;padding:20px;color:#222}
+  .wrap{max-width:980px;margin:0 auto}
+  h1{font-size:20px;margin:.2em 0} h1 span{font-size:13px;color:#888;font-weight:normal}
+  h3{font-size:15px;margin:22px 0 8px} h3 span{color:#888;font-weight:normal}
+  .hint{color:#888;font-size:12px;line-height:1.7;margin:8px 0 0}
+  button{cursor:pointer;border:none;border-radius:8px;font-size:14px;padding:9px 15px;font-family:inherit}
+  button.primary{background:#1a73e8;color:#fff}
+  button.primary.ghost{background:#fff;color:#1a73e8;border:1px solid #1a73e8}
+  button.mini{background:#eef2f6;color:#333;padding:5px 11px;margin:3px;font-size:13px}
+  button.danger{background:#fdecea;color:#c00}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  .panel{background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 2px 10px rgba(0,0,0,.05);margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:10px;margin:10px 0;flex-wrap:wrap}
+  .row>label{width:80px;font-size:13px;color:#666;flex:none}
+  .row input[type=number]{width:96px;padding:7px 9px;border:1px solid #d3d9e0;border-radius:8px;font-size:15px}
+  .row input[type=color]{width:46px;height:34px;padding:0;border:1px solid #d3d9e0;border-radius:6px;background:#fff;cursor:pointer}
+  .row select{padding:7px 8px;border:1px solid #d3d9e0;border-radius:8px;background:#fff;font-size:13px}
+  .tip{color:#aaa;font-size:12px}
+  .chk{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#444;cursor:pointer;user-select:none}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+  .batbar{background:#fff;border-radius:10px;padding:8px 12px;margin:6px 0 10px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;box-shadow:0 2px 8px rgba(0,0,0,.05)}
+  .batbar .chk{font-size:14px}
+  .card .sel{width:18px;height:18px;flex:none;accent-color:#1a73e8;cursor:pointer}
+  .card.selc{box-shadow:0 0 0 2px #1a73e8 inset}
+  .pager{background:#fff;border-radius:10px;padding:10px 14px;margin:8px 0 10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;box-shadow:0 2px 8px rgba(0,0,0,.05)}
+  .pager .pgnow{font-size:13px;color:#444}
+  .pager input{width:70px;padding:5px 7px;border:1px solid #d3d9e0;border-radius:7px;font-size:13px}
+  .sheetwrap{background:#fff;border-radius:12px;padding:16px;margin:0 0 6px;box-shadow:0 2px 10px rgba(0,0,0,.05)}
+  .sheetwrap canvas{width:100%;height:auto;border:1px solid #eee;border-radius:8px;background:#fff;display:block}
+  .hidden{display:none}
+  .card{background:#fff;border-radius:12px;padding:12px 14px;margin-bottom:10px;display:flex;gap:14px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.05)}
+  .card .qr{border:1px solid #eee;padding:6px;flex:none;background:#fff;line-height:0}
+  .card .qr canvas{display:block}
+  .card .info{flex:1;min-width:0}
+  .card .status{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;margin-bottom:6px}
+  .st-empty{background:#fff3cd;color:#8a6d00}
+  .st-full{background:#e8f5e9;color:#2e7d32}
+  .card .u{color:#666;font-size:12px;word-break:break-all;margin:4px 0}
+  .card .thumb{max-width:56px;max-height:56px;border-radius:8px;object-fit:cover;margin-left:8px;vertical-align:top}
+  .card .btns{flex:none;text-align:right;max-width:190px}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <h1>二维码照片 · 批量生成 <span>渐变色 / 多码合成一图（最多 50 个）</span></h1>
+  <div class="panel">
+    <div class="row"><label>一次生成</label>
+      <input type="number" id="genCount" min="1" max="50" value="6">
+      <span class="tip">个（1–50）</span>
+    </div>
+    <div class="row"><label>渐变色</label>
+      <input type="color" id="c1" value="#667eea">
+      <span class="to">→</span>
+      <input type="color" id="c2" value="#f45b7a">
+      <select id="gdir">
+        <option value="diag">对角渐变</option>
+        <option value="horiz">左右渐变</option>
+        <option value="vert">上下渐变</option>
+        <option value="radial">放射渐变</option>
+      </select>
+    </div>
+    <div class="row"><label>空白底色</label>
+      <input type="color" id="light" value="#ffffff">
+      <span class="tip">建议白色，扫码更稳</span>
+      <label class="chk"><input type="checkbox" id="labelOn" checked> 合成图上每个二维码下方标注序号</label>
+    </div>
+    <div class="actions">
+      <button class="primary" id="genBtn">＋ 批量生成并合成一张大图</button>
+      <button class="primary ghost" id="redoBtn" disabled>刷新样式（不新建）</button>
+      <button class="mini" id="dlSheetBtn" disabled>⬇ 下载合成大图 PNG</button>
+    </div>
+    <p class="hint">先选好数量与样式，再点“批量生成”。生成后会新建对应数量的空白二维码，并把它们<strong>拼到同一张大图</strong>里预览；可整版打印，也能截图裁剪出单个二维码分发。</p>
+  </div>
+  <div id="sheetWrap" class="sheetwrap hidden">
+    <h3>合成大图（本批二维码放在同一张图上） <span id="sheetInfo"></span></h3>
+    <canvas id="sheet"></canvas>
+  </div>
+  <h3 id="qrTitle">所有二维码（<span id="count">0</span> 个）</h3>
+  <div class="batbar">
+    <label class="chk"><input type="checkbox" id="selAll"> 全选本页</label>
+    <button class="mini danger" id="delSel" disabled>删除选中(0)</button>
+    <span class="tip">每页显示 50 个；勾选后可在不同页继续勾选，最后一次性删除</span>
+  </div>
+  <div id="list"></div>
+  <div class="pager" id="pager"></div>
+</div>
+<script>
+  var base=location.origin;
+  var listEl=document.getElementById('list'), countEl=document.getElementById('count');
+  var state={ urls: [] };
+  var matCache={};
+  var listIds=[];
+  var selected={};
+  var globalPage=1, totalCount=0, totalPages=1;
+  function readOpts(){
+    return {
+      c1: document.getElementById('c1').value,
+      c2: document.getElementById('c2').value,
+      light: document.getElementById('light').value,
+      dir: document.getElementById('gdir').value,
+      label: document.getElementById('labelOn').checked
+    };
+  }
+  function getCount(){
+    var v=parseInt(document.getElementById('genCount').value,10);
+    if(isNaN(v))v=1;
+    return Math.max(1,Math.min(50,v));
+  }
+  function makeMatrix(text){
+    if(matCache[text])return matCache[text];
+    var qr=qrcode(0,'H'); qr.addData(text); qr.make();
+    var n=qr.getModuleCount(), m=[];
+    for(var r=0;r<n;r++){ m[r]=[]; for(var c=0;c<n;c++){ m[r][c]=qr.isDark(r,c); } }
+    matCache[text]=m;
+    return m;
+  }
+  function drawCodeAt(ctx,x,y,size,matrix,o){
+    var n=matrix.length;
+    var margin=3;
+    var S=n+margin*2;
+    var cell=size/S;
+    ctx.fillStyle=o.light; ctx.fillRect(x,y,size,size);
+    var grad;
+    if(o.dir==='radial'){ grad=ctx.createRadialGradient(x+size/2,y+size/2,size*0.05,x+size/2,y+size/2,size*0.75); }
+    else if(o.dir==='horiz'){ grad=ctx.createLinearGradient(x,y,x+size,y); }
+    else if(o.dir==='vert'){ grad=ctx.createLinearGradient(x,y,x,y+size); }
+    else { grad=ctx.createLinearGradient(x,y,x+size,y+size); }
+    grad.addColorStop(0,o.c1); grad.addColorStop(1,o.c2);
+    ctx.fillStyle=grad;
+    var rad=cell*0.46;
+    for(var r=0;r<n;r++){
+      for(var c=0;c<n;c++){
+        if(!matrix[r][c])continue;
+        ctx.beginPath();
+        ctx.arc(x+(c+margin)*cell+cell/2, y+(r+margin)*cell+cell/2, rad, 0, Math.PI*2);
+        ctx.fill();
+      }
+    }
+  }
+  function autoCell(n){
+    if(n<=1)return 760; if(n<=4)return 640; if(n<=9)return 540;
+    if(n<=16)return 470; if(n<=25)return 410; return 350;
+  }
+  function renderSheet(o){
+    var cv=document.getElementById('sheet');
+    var urls=state.urls;
+    var count=urls.length;
+    var info=document.getElementById('sheetInfo');
+    var dlBtn=document.getElementById('dlSheetBtn');
+    if(count===0){ document.getElementById('sheetWrap').classList.add('hidden'); dlBtn.disabled=true; return; }
+    document.getElementById('sheetWrap').classList.remove('hidden');
+    info.textContent='（本批 '+count+' 个二维码，含白色留白）';
+    var per=autoCell(count);
+    var cols=Math.ceil(Math.sqrt(count));
+    var rows=Math.ceil(count/cols);
+    var pad=50,gap=22,labelH=o.label?54:0,top=40,bottom=40;
+    var W=pad*2+cols*per+(cols-1)*gap;
+    var H=top+rows*(per+labelH)+(rows-1)*gap+bottom;
+    cv.width=W; cv.height=H;
+    var ctx=cv.getContext('2d');
+    ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,W,H);
+    for(var i=0;i<count;i++){
+      var r=Math.floor(i/cols), c=i%cols;
+      var x=pad+c*(per+gap);
+      var y=top+r*(per+labelH+gap);
+      drawCodeAt(ctx,x,y,per,makeMatrix(urls[i]),o);
+      if(o.label){
+        ctx.fillStyle='#555'; ctx.font='bold 34px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText(String(i+1),x+per/2,y+per+labelH/2);
+      }
+    }
+    dlBtn.disabled=false;
+  }
+  function downloadPng(cv,name){
+    var a=document.createElement('a');
+    a.href=cv.toDataURL('image/png'); a.download=name;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  }
+  function copyText(txt){
+    if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(txt); }
+    else{ var t=document.createElement('textarea'); t.value=txt; document.body.appendChild(t); t.select(); document.execCommand('copy'); document.body.removeChild(t); }
+    alert('已复制链接');
+  }
+  function updateBatchUI(){
+    var keys=Object.keys(selected);
+    var delBtn=document.getElementById('delSel');
+    var all=document.getElementById('selAll');
+    delBtn.disabled=(keys.length===0);
+    delBtn.textContent='删除选中('+keys.length+')';
+    all.disabled=(totalCount===0);
+    if(listIds.length>0){
+      var every=true, i;
+      for(i=0;i<listIds.length;i++){ if(!selected[listIds[i]]){ every=false; break; } }
+      all.checked=every;
+    } else { all.checked=false; }
+  }
+  function batchDelete(){
+    var ids=Object.keys(selected);
+    if(ids.length===0)return;
+    if(!confirm('确定删除选中的 '+ids.length+' 个二维码？已上传照片的会连同内容一起删除。'))return;
+    var delBtn=document.getElementById('delSel');
+    delBtn.disabled=true; delBtn.textContent='删除中…';
+    var done=0, ok=true;
+    function after(){
+      if(done<ids.length)return;
+      alert(ok ? '已删除 '+ids.length+' 个二维码' : '部分删除失败，请刷新查看');
+      loadList(readOpts());
+    }
+    ids.forEach(function(id){
+      fetch(base+'/qr/slots/'+id,{method:'DELETE'}).then(function(r){return r.json();}).then(function(res){
+        done++;
+        if(!res||!res.ok){ ok=false; } else { delete selected[id]; }
+        after();
+      }).catch(function(){ done++; ok=false; after(); });
+    });
+  }
+  function buildCard(s,o){
+    var c=document.createElement('div'); c.className='card'+(selected[s.id]?' selc':'');
+    var ck=document.createElement('input'); ck.type='checkbox'; ck.className='sel';
+    ck.checked=!!selected[s.id];
+    ck.addEventListener('change',function(){
+      if(ck.checked){ selected[s.id]=1; } else { delete selected[s.id]; }
+      c.classList.toggle('selc',ck.checked);
+      updateBatchUI();
+    });
+    c.appendChild(ck);
+    var q=document.createElement('div'); q.className='qr'; c.appendChild(q);
+    var cv=document.createElement('canvas'); cv.width=150; cv.height=150; q.appendChild(cv);
+    drawCodeAt(cv.getContext('2d'),0,0,150,makeMatrix(s.slotUrl),o);
+    var i=document.createElement('div'); i.className='info'; c.appendChild(i);
+    var st=document.createElement('span');
+    st.className='status '+(s.filled?'st-full':'st-empty');
+    st.textContent=s.filled?'已上传':'空白(待上传)'; i.appendChild(st);
+    var u=document.createElement('div'); u.className='u'; u.textContent=s.slotUrl; i.appendChild(u);
+    if(s.filled){ var th=document.createElement('img'); th.className='thumb'; th.src=s.url; th.alt=''; i.appendChild(th); }
+    var btns=document.createElement('div'); btns.className='btns'; c.appendChild(btns);
+    var b=document.createElement('button'); b.className='mini'; b.textContent='复制链接';
+    b.onclick=function(){ copyText(s.slotUrl); }; btns.appendChild(b);
+    var dl=document.createElement('button'); dl.className='mini'; dl.textContent='⬇ PNG';
+    dl.onclick=function(){
+      var tmp=document.createElement('canvas'); tmp.width=900; tmp.height=900;
+      drawCodeAt(tmp.getContext('2d'),0,0,900,makeMatrix(s.slotUrl),o);
+      downloadPng(tmp,'qr-'+s.id+'.png');
+    }; btns.appendChild(dl);
+    var d=document.createElement('button'); d.className='mini danger'; d.textContent='删除';
+    d.onclick=function(){
+      if(!confirm('删除该二维码'+(s.filled?'及其对应内容':'')+'？'))return;
+      fetch(base+'/qr/slots/'+s.id,{method:'DELETE'}).then(function(r){return r.json();}).then(function(){
+        delete selected[s.id];
+        loadList(readOpts());
+      });
+    }; btns.appendChild(d);
+    listEl.appendChild(c);
+  }
+  function renderPager(){
+    var p=document.getElementById('pager'); if(!p)return;
+    p.innerHTML='';
+    if(totalCount===0)return;
+    var info=document.createElement('span'); info.className='tip';
+    info.textContent='共 '+totalCount+' 个 · 每页 50';
+    p.appendChild(info);
+    var mk=function(txt,fn,dis){ var b=document.createElement('button'); b.className='mini'; b.textContent=txt; b.disabled=!!dis; b.onclick=fn; p.appendChild(b); return b; };
+    mk('« 首页',function(){gotoPage(1);},globalPage<=1);
+    mk('‹ 上一页',function(){gotoPage(globalPage-1);},globalPage<=1);
+    var lab=document.createElement('span'); lab.className='pgnow';
+    lab.textContent='第 '+globalPage+' / '+totalPages+' 页'; p.appendChild(lab);
+    mk('下一页 ›',function(){gotoPage(globalPage+1);},globalPage>=totalPages);
+    mk('末页 »',function(){gotoPage(totalPages);},globalPage>=totalPages);
+    var jump=document.createElement('input'); jump.type='number'; jump.min=1; jump.max=totalPages; jump.placeholder='页码';
+    var go=document.createElement('button'); go.className='mini'; go.textContent='跳页';
+    var doJump=function(){ var v=parseInt(jump.value,10); if(!isNaN(v))gotoPage(v); };
+    go.onclick=doJump;
+    jump.addEventListener('keydown',function(e){ if(e.key==='Enter')doJump(); });
+    p.appendChild(jump); p.appendChild(go);
+  }
+  function gotoPage(p){
+    if(isNaN(p))return;
+    p=Math.max(1,Math.min(totalPages,Math.floor(p)));
+    if(p===globalPage)return;
+    globalPage=p;
+    loadList(readOpts());
+    var t=document.getElementById('qrTitle'); if(t){ t.scrollIntoView({behavior:'smooth',block:'start'}); }
+  }
+  function loadList(o){
+    fetch(base+'/qr/slots?page='+globalPage+'&per=50').then(function(r){return r.json();}).then(function(j){
+      listEl.innerHTML='';
+      if(!j.ok){ updateBatchUI(); return; }
+      countEl.textContent=j.total;
+      totalCount=j.total; totalPages=j.totalPages; globalPage=j.page;
+      listIds=j.slots.map(function(s){return s.id;});
+      if(j.slots.length===0){ listEl.innerHTML='<p class="hint">还没有二维码，先在上方批量生成一些。</p>'; }
+      else{ j.slots.forEach(function(s){ buildCard(s,o); }); }
+      renderPager();
+      updateBatchUI();
+    });
+  }
+  function refreshViews(){
+    var o=readOpts();
+    if(state.urls.length>0)renderSheet(o);
+    loadList(o);
+  }
+  function generate(){
+    var n=getCount();
+    var btn=document.getElementById('genBtn');
+    btn.disabled=true; btn.textContent='正在生成 '+n+' 个…';
+    fetch(base+'/qr/slots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({count:n})})
+      .then(function(r){return r.json();})
+      .then(function(j){
+        if(!j.ok){ alert('生成失败：'+(j.error||'未知错误')); return; }
+        state.urls=j.slots.map(function(x){return x.slotUrl;});
+        document.getElementById('redoBtn').disabled=false;
+        globalPage=1;
+        refreshViews();
+        alert('已生成 '+j.slots.length+' 个二维码并合成大图');
+      })
+      .catch(function(e){ alert('生成出错：'+e); })
+      .then(function(){ btn.disabled=false; btn.textContent='＋ 批量生成并合成一张大图'; });
+  }
+  ['c1','c2','light','gdir','labelOn'].forEach(function(id){
+    document.getElementById(id).addEventListener('change',function(){
+      if(state.urls.length>0)refreshViews();
+    });
+  });
+  document.getElementById('genBtn').addEventListener('click',generate);
+  document.getElementById('redoBtn').addEventListener('click',function(){ if(state.urls.length>0)refreshViews(); });
+  document.getElementById('dlSheetBtn').addEventListener('click',function(){
+    var cv=document.getElementById('sheet');
+    if(cv.width>0)downloadPng(cv,'qrcodes-sheet.png');
+  });
+  document.getElementById('selAll').addEventListener('change',function(){
+    var on=this.checked, i, ck, cards=listEl.querySelectorAll('.card');
+    for(i=0;i<cards.length;i++){ ck=cards[i].querySelector('.sel'); if(ck){ ck.checked=on; cards[i].classList.toggle('selc',on); } }
+    for(i=0;i<listIds.length;i++){ if(on){ selected[listIds[i]]=1; } else { delete selected[listIds[i]]; } }
+    updateBatchUI();
+  });
+  document.getElementById('delSel').addEventListener('click',batchDelete);
+  loadList(readOpts());
+</script>
+</body>
+</html>`;
+  return new Response(page, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...HTML_SECURITY_HEADERS } });
+}
