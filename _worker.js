@@ -27,7 +27,6 @@ MIME_TO_EXT['audio/x-wav'] = 'wav'; MIME_TO_EXT['audio/wave'] = 'wav';
 MIME_TO_EXT['audio/x-m4a'] = 'm4a'; MIME_TO_EXT['application/ogg'] = 'ogg';
 const VIDEO_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('video/')));
 const AUDIO_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('audio/')));
-const IMAGE_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('image/')));
 function clientError(status, message) { const e = new Error(message); e.status = status; return e; }
 function isClientError(e) { return !!(e && e.status && e.status >= 400 && e.status < 500); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -174,7 +173,7 @@ export default {
       case '/upload':
         return request.method === 'POST' ? await handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) : methodNotAllowed('POST');
       case '/bing-images':
-        return request.method === 'GET' ? handleBingImagesRequest(request, ctx) : methodNotAllowed('GET');
+        return request.method === 'GET' ? handleBingImagesRequest(ctx) : methodNotAllowed('GET');
       case '/delete-images':
         return handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD);
       default:
@@ -376,12 +375,6 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           max-height: 200px;
           border-radius: 14px;
           overflow-y: auto;
-      }
-      .cache-title {
-          text-align: left;
-          margin-bottom: 10px;
-          color: #f8fafc;
-          font-weight: 700;
       }
       .cache-item {
           display: block;
@@ -627,9 +620,6 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           const hashArray = Array.from(new Uint8Array(hashBuffer));
           return hashArray.map(byte => byte.toString(16).padStart(2, '0')).join('');
         }
-        function isFileInCache(fileHash) {
-          return readUploadCache().some(item => item.hash === fileHash);
-        }
         async function uploadFile(file, fileHash) {
           try {
             toastr.info('上传中...', '', { timeOut: 0 });
@@ -866,11 +856,6 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
       setErr('无法访问麦克风，请允许麦克风权限后重试');
       resetUI();
     });
-  }
-  function cleanupStream() {
-    clearInterval(state.timer);
-    try { if (state.stream) { state.stream.getTracks().forEach(function (t) { t.stop(); }); } } catch (e) {}
-    state.mr = null; state.stream = null;
   }
   function extForMime(mime) {
     var t = String(mime || '').toLowerCase();
@@ -1317,7 +1302,6 @@ async function generateAdminPage(DATABASE, request) {
       updateDeleteButton();
     }
     function updateDeleteButton() {
-      const deleteButton = document.getElementById('delete-button');
       const countDisplay = document.getElementById('selected-count');
       countDisplay.textContent = selectedCount;
       const headerRight = document.querySelector('.header-right');
@@ -1612,7 +1596,7 @@ async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN, ctx) {
   }
   return responseToCache;
 }
-async function handleBingImagesRequest(request, ctx) {
+async function handleBingImagesRequest(ctx) {
   const cache = caches.default;
   const cacheKey = new Request('https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=5');
   const cachedResponse = await cache.match(cacheKey);
