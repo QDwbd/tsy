@@ -237,6 +237,8 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "SF Pro Display", sans-serif;
           color: #f8fafc;
           background: linear-gradient(160deg, #0a0e1c 0%, #131a2e 45%, #2b1a3a 100%);
+          background-size: 200% 200%;
+          animation: gradientShift 15s ease infinite;
           overflow-x: hidden;
       }
       .background {
@@ -256,6 +258,8 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           z-index: 0;
           pointer-events: none;
           background: linear-gradient(180deg, rgba(10,14,28,0.55), rgba(10,14,28,0.75));
+          background-size: 200% 200%;
+          animation: gradientShift 12s ease infinite;
       }
       .glow {
           position: fixed;
@@ -264,10 +268,11 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           opacity: 0.35;
           pointer-events: none;
           z-index: 0;
+          animation: glowFloat 11s ease-in-out infinite;
       }
-      .glow-amber { width: 420px; height: 420px; top: -80px; left: -60px; background: #f59e0b; }
-      .glow-rose { width: 380px; height: 380px; right: -80px; top: 30%; background: #fb7185; }
-      .glow-violet { width: 460px; height: 460px; left: 30%; bottom: -140px; background: #8b5cf6; }
+      .glow-amber { width: 420px; height: 420px; top: -80px; left: -60px; background: #f59e0b; animation-duration: 10s; }
+      .glow-rose { width: 380px; height: 380px; right: -80px; top: 30%; background: #fb7185; animation-duration: 12s; }
+      .glow-violet { width: 460px; height: 460px; left: 30%; bottom: -140px; background: #8b5cf6; animation-duration: 11s; }
       .card {
           background: rgba(255, 255, 255, 0.14);
           backdrop-filter: blur(20px) saturate(160%);
@@ -294,6 +299,8 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           font-weight: 800;
           letter-spacing: 0.04em;
           background: linear-gradient(90deg, #22d3ee, #818cf8, #c084fc);
+          background-size: 200% auto;
+          animation: gradientShift 6s ease infinite;
           -webkit-background-clip: text;
           background-clip: text;
           color: transparent;
@@ -311,11 +318,15 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
       .card .btn:hover { transform: translateY(-1px); filter: brightness(1.08); }
       .card .btn.btn-light, .card .btn.btn-primary {
           background: linear-gradient(135deg, #22d3ee, #818cf8, #c084fc);
+          background-size: 200% 200%;
+          animation: gradientShift 8s ease infinite;
           color: #fff;
           box-shadow: 0 8px 24px rgba(129, 140, 248, 0.45);
       }
       .card .btn.btn-danger {
           background: linear-gradient(135deg, #fb7185, #f43f5e);
+          background-size: 200% 200%;
+          animation: gradientShift 8s ease infinite;
           color: #fff;
           box-shadow: 0 8px 24px rgba(244, 63, 94, 0.35);
       }
@@ -424,6 +435,8 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           font-weight: 700;
           letter-spacing: 0.02em;
           background: linear-gradient(135deg, rgba(251, 191, 36, 0.28), rgba(251, 113, 133, 0.28));
+          background-size: 200% 200%;
+          animation: gradientShift 8s ease infinite;
           color: #fff;
           box-shadow: 0 8px 24px rgba(251, 191, 36, 0.25);
           cursor: pointer;
@@ -439,13 +452,23 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
       }
       .rec-btn.recording {
           background: linear-gradient(135deg, #f43f5e, #f59e0b);
+          background-size: 200% 200%;
           color: #fff;
           border-color: rgba(255, 255, 255, 0.35);
-          animation: recPulse 1s ease-in-out infinite;
+          animation: recPulse 1s ease-in-out infinite, gradientShift 8s ease infinite;
       }
       @keyframes recPulse {
           0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.5); }
           50% { transform: scale(1.02); box-shadow: 0 0 0 10px rgba(245, 158, 11, 0); }
+      }
+@keyframes gradientShift {
+          0% { background-position: 0% 50%; }
+          50% { background-position: 100% 50%; }
+          100% { background-position: 0% 50%; }
+      }
+@keyframes glowFloat {
+          0%, 100% { transform: translate(0, 0); opacity: 0.35; }
+          50% { transform: translate(24px, -18px); opacity: 0.5; }
       }
       .rec-time {
           font-size: 13px;
@@ -523,7 +546,7 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
         const images = await fetchBingImages();
         const backgroundDiv = document.getElementById('background');
         if (images.length === 0) {
-          backgroundDiv.style.background = 'linear-gradient(135deg, #0f172a 0%, #312e81 55%, #431407 100%)';
+          backgroundDiv.style.background = 'linear-gradient(135deg, #0f172a 0%, #312e81 55%, #431407 100%)'; backgroundDiv.style.backgroundSize = '200% 200%'; backgroundDiv.style.animation = 'gradientShift 15s ease infinite';
           return;
         }
         backgroundDiv.style.backgroundImage = 'url(' + images[0] + ')';
@@ -1042,6 +1065,8 @@ async function generateAdminPage(DATABASE, request) {
       body {
         font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "SF Pro Display", sans-serif;
         background: linear-gradient(160deg, #0a0e1c 0%, #131a2e 45%, #2b1a3a 100%);
+        background-size: 200% 200%;
+        animation: gradientShift 15s ease infinite;
         color: #f8fafc;
         margin: 0;
         padding: 20px;
@@ -1056,6 +1081,7 @@ async function generateAdminPage(DATABASE, request) {
         background: radial-gradient(600px 400px at 15% 10%, rgba(245, 158, 11, 0.22), transparent 60%), radial-gradient(500px 400px at 85% 20%, rgba(139, 92, 246, 0.22), transparent 60%), radial-gradient(500px 400px at 70% 90%, rgba(251, 113, 133, 0.18), transparent 60%);
         filter: blur(80px);
         opacity: 0.35;
+        animation: glowBreathe 12s ease-in-out infinite;
         pointer-events: none;
         z-index: 0;
       }
@@ -1168,6 +1194,8 @@ async function generateAdminPage(DATABASE, request) {
         top: 10px;
         right: 10px;
         background: linear-gradient(135deg, #f59e0b, #fb7185);
+        background-size: 200% 200%;
+        animation: gradientShift 8s ease infinite;
         color: #fff;
         padding: 4px 10px;
         border-radius: 999px;
@@ -1196,10 +1224,14 @@ async function generateAdminPage(DATABASE, request) {
       }
       .delete-button {
         background: linear-gradient(135deg, #fb7185, #f43f5e);
+        background-size: 200% 200%;
+        animation: gradientShift 8s ease infinite;
         box-shadow: 0 8px 24px rgba(244, 63, 94, 0.35);
       }
       .copy-button {
         background: linear-gradient(135deg, #22d3ee, #818cf8, #c084fc);
+        background-size: 200% 200%;
+        animation: gradientShift 8s ease infinite;
         box-shadow: 0 8px 24px rgba(129, 140, 248, 0.45);
       }
       .delete-button:hover, .copy-button:hover {
@@ -1254,6 +1286,15 @@ async function generateAdminPage(DATABASE, request) {
         .gallery {
           grid-template-columns: repeat(2, 1fr);
         }
+      }
+      @keyframes gradientShift {
+          0% { background-position: 0% 50%; }
+          50% { background-position: 100% 50%; }
+          100% { background-position: 0% 50%; }
+      }
+      @keyframes glowBreathe {
+          0%, 100% { opacity: 0.35; }
+          50% { opacity: 0.5; }
       }
     </style>
     <script>
@@ -1722,7 +1763,7 @@ async function handleQrSlotUpload(request, DATABASE, id, domain, TG_BOT_TOKEN, T
 }
 async function handleQrSlotPage(DATABASE, slotId, domain) {
   const row = await DATABASE.prepare('SELECT url FROM qr_slots WHERE id = ?').bind(slotId).first();
-  const headStyle = '<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>扫码照片</title><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei","SF Pro Display",sans-serif;margin:0;background:linear-gradient(160deg,#0a0e1c,#131a2e 45%,#2b1a3a);color:#f8fafc;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;position:relative;overflow-x:hidden}body::before{content:"";position:fixed;inset:0;background:radial-gradient(600px 400px at 15% 10%,rgba(245,158,11,0.22),transparent 60%),radial-gradient(500px 400px at 85% 20%,rgba(139,92,246,0.22),transparent 60%),radial-gradient(500px 400px at 70% 90%,rgba(251,113,133,0.18),transparent 60%);filter:blur(80px);opacity:0.35;pointer-events:none;z-index:0}body>*{position:relative;z-index:1}.box{background:rgba(255,255,255,0.14);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(255,255,255,0.35);border-radius:24px;box-shadow:0 8px 32px rgba(0,0,0,0.18),inset 0 1px 0 rgba(255,255,255,0.4);max-width:520px;width:100%;padding:24px;text-align:center;box-sizing:border-box;color:#f8fafc;transition:transform 0.25s ease,box-shadow 0.25s ease}.box:hover{transform:translateY(-2px);box-shadow:0 12px 40px rgba(0,0,0,0.25),inset 0 1px 0 rgba(255,255,255,0.4)}h2{margin:.2em 0 .4em;font-size:22px;font-weight:800;letter-spacing:0.03em;background:linear-gradient(90deg,#22d3ee,#818cf8,#c084fc);-webkit-background-clip:text;background-clip:text;color:transparent}.sub{color:rgba(255,255,255,0.72);font-size:13px;margin-bottom:16px}.media-wrap{overflow:hidden;border-radius:20px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.25);margin:0 0 16px}.media-wrap img,.media-wrap video{display:block;width:100%;max-height:70vh;object-fit:contain}.btn{display:inline-block;margin:6px 4px;padding:11px 22px;border-radius:999px;text-decoration:none;font-size:15px;font-weight:700;letter-spacing:0.02em;background:linear-gradient(135deg,#22d3ee,#818cf8,#c084fc);color:#fff;border:1px solid rgba(255,255,255,0.35);cursor:pointer;box-shadow:0 8px 24px rgba(129,140,248,0.45);transition:transform 0.2s ease,filter 0.2s ease}.btn:hover{transform:translateY(-1px);filter:brightness(1.08)}.btn.gray{background:rgba(255,255,255,0.12);color:#f8fafc;border:1px solid rgba(255,255,255,0.35);box-shadow:none}.link{color:rgba(255,255,255,0.72);font-size:12px;word-break:break-all;margin-top:12px}input[type=file]{display:block;width:100%;padding:14px;box-sizing:border-box;border:2px dashed rgba(255,255,255,0.45);border-radius:16px;background:rgba(255,255,255,0.12);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);cursor:pointer;font-size:15px;color:#f8fafc}input[type=file]:focus{border-color:rgba(255,255,255,0.75);box-shadow:0 0 0 3px rgba(129,140,248,0.35);outline:none}#status{margin-top:14px;font-size:14px;color:#f8fafc;min-height:20px}.badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;background:linear-gradient(135deg,rgba(251,191,36,0.25),rgba(251,113,133,0.25));color:#fde68a;border:1px solid rgba(251,191,36,0.45);margin-bottom:10px}</style>';
+  const headStyle = '<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>扫码照片</title><style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei","SF Pro Display",sans-serif;margin:0;background:linear-gradient(160deg,#0a0e1c,#131a2e 45%,#2b1a3a);background-size:200% 200%;animation:gradientShift 15s ease infinite;color:#f8fafc;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;position:relative;overflow-x:hidden}body::before{content:"";position:fixed;inset:0;background:radial-gradient(600px 400px at 15% 10%,rgba(245,158,11,0.22),transparent 60%),radial-gradient(500px 400px at 85% 20%,rgba(139,92,246,0.22),transparent 60%),radial-gradient(500px 400px at 70% 90%,rgba(251,113,133,0.18),transparent 60%);filter:blur(80px);opacity:0.35;animation:glowBreathe 12s ease-in-out infinite;pointer-events:none;z-index:0}body>*{position:relative;z-index:1}.box{background:rgba(255,255,255,0.14);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(255,255,255,0.35);border-radius:24px;box-shadow:0 8px 32px rgba(0,0,0,0.18),inset 0 1px 0 rgba(255,255,255,0.4);max-width:520px;width:100%;padding:24px;text-align:center;box-sizing:border-box;color:#f8fafc;transition:transform 0.25s ease,box-shadow 0.25s ease}.box:hover{transform:translateY(-2px);box-shadow:0 12px 40px rgba(0,0,0,0.25),inset 0 1px 0 rgba(255,255,255,0.4)}h2{margin:.2em 0 .4em;font-size:22px;font-weight:800;letter-spacing:0.03em;background:linear-gradient(90deg,#22d3ee,#818cf8,#c084fc);background-size:200% auto;animation:gradientShift 6s ease infinite;-webkit-background-clip:text;background-clip:text;color:transparent}.sub{color:rgba(255,255,255,0.72);font-size:13px;margin-bottom:16px}.media-wrap{overflow:hidden;border-radius:20px;background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.25);margin:0 0 16px}.media-wrap img,.media-wrap video{display:block;width:100%;max-height:70vh;object-fit:contain}.btn{display:inline-block;margin:6px 4px;padding:11px 22px;border-radius:999px;text-decoration:none;font-size:15px;font-weight:700;letter-spacing:0.02em;background:linear-gradient(135deg,#22d3ee,#818cf8,#c084fc);background-size:200% 200%;animation:gradientShift 8s ease infinite;color:#fff;border:1px solid rgba(255,255,255,0.35);cursor:pointer;box-shadow:0 8px 24px rgba(129,140,248,0.45);transition:transform 0.2s ease,filter 0.2s ease}.btn:hover{transform:translateY(-1px);filter:brightness(1.08)}.btn.gray{background:rgba(255,255,255,0.12);color:#f8fafc;border:1px solid rgba(255,255,255,0.35);box-shadow:none}.link{color:rgba(255,255,255,0.72);font-size:12px;word-break:break-all;margin-top:12px}input[type=file]{display:block;width:100%;padding:14px;box-sizing:border-box;border:2px dashed rgba(255,255,255,0.45);border-radius:16px;background:rgba(255,255,255,0.12);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);cursor:pointer;font-size:15px;color:#f8fafc}input[type=file]:focus{border-color:rgba(255,255,255,0.75);box-shadow:0 0 0 3px rgba(129,140,248,0.35);outline:none}#status{margin-top:14px;font-size:14px;color:#f8fafc;min-height:20px}.badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;background:linear-gradient(135deg,rgba(251,191,36,0.25),rgba(251,113,133,0.25));background-size:200% 200%;animation:gradientShift 8s ease infinite;color:#fde68a;border:1px solid rgba(251,191,36,0.45);margin-bottom:10px}@keyframes gradientShift{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}@keyframes glowBreathe{0%,100%{opacity:0.35}50%{opacity:0.5}}</style>';
   const head = '<!DOCTYPE html><html lang="zh-CN"><head>' + headStyle + '</head><body>';
   const foot = '</body></html>';
   if (!row) {
@@ -1784,10 +1825,11 @@ function qrRecorderBlock() {
     <style>
       .recsep{border-top:1px dashed rgba(255,255,255,0.25);margin:14px 0 10px}
       .rectip{color:rgba(255,255,255,0.72);font-size:12px;margin-bottom:8px}
-      .recbtn{display:block;width:100%;border:1px solid rgba(251,191,36,0.45);border-radius:999px;padding:13px 10px;font-size:15px;font-weight:700;background:linear-gradient(135deg,rgba(251,191,36,0.28),rgba(251,113,133,0.28));backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:#fff;box-shadow:0 8px 24px rgba(251,191,36,0.25);cursor:pointer;outline:none;touch-action:none;user-select:none;-webkit-user-select:none;font-family:inherit;transition:transform 0.2s ease,filter 0.2s ease}
+      .recbtn{display:block;width:100%;border:1px solid rgba(251,191,36,0.45);border-radius:999px;padding:13px 10px;font-size:15px;font-weight:700;background:linear-gradient(135deg,rgba(251,191,36,0.28),rgba(251,113,133,0.28));background-size:200% 200%;animation:gradientShift 8s ease infinite;backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:#fff;box-shadow:0 8px 24px rgba(251,191,36,0.25);cursor:pointer;outline:none;touch-action:none;user-select:none;-webkit-user-select:none;font-family:inherit;transition:transform 0.2s ease,filter 0.2s ease}
       .recbtn:hover{transform:translateY(-1px);filter:brightness(1.08)}
-      .recbtn.recording{background:linear-gradient(135deg,#f43f5e,#f59e0b);color:#fff;border-color:rgba(255,255,255,0.35);animation:recPulse 1s ease-in-out infinite}
+      .recbtn.recording{background:linear-gradient(135deg,#f43f5e,#f59e0b);background-size:200% 200%;color:#fff;border-color:rgba(255,255,255,0.35);animation:recPulse 1s ease-in-out infinite,gradientShift 8s ease infinite}
       @keyframes recPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(244,63,94,0.5)}50%{transform:scale(1.02);box-shadow:0 0 0 10px rgba(245,158,11,0)}}
+      @keyframes gradientShift{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
       .rectime{color:#fbbf24;font-size:13px;min-height:16px;margin-top:6px;font-variant-numeric:tabular-nums}
       .recmsg{font-size:12px;min-height:14px;margin-top:4px;color:rgba(255,255,255,0.72)}
     </style>`;
@@ -1867,19 +1909,19 @@ async function handleQrManagePage(DATABASE, domain) {
 <title>万物皆可</title>
   <style>
   *{box-sizing:border-box}
-  body{font-family:-apple-system,"PingFang SC","Microsoft YaHei","SF Pro Display",sans-serif;background:linear-gradient(160deg,#0a0e1c,#131a2e 45%,#2b1a3a);margin:0;padding:20px;color:#f8fafc;min-height:100vh;position:relative;overflow-x:hidden}
-  body::before{content:"";position:fixed;inset:0;background:radial-gradient(600px 400px at 15% 10%,rgba(245,158,11,0.22),transparent 60%),radial-gradient(500px 400px at 85% 20%,rgba(139,92,246,0.22),transparent 60%),radial-gradient(500px 400px at 70% 90%,rgba(251,113,133,0.18),transparent 60%);filter:blur(80px);opacity:0.35;pointer-events:none;z-index:0}
+  body{font-family:-apple-system,"PingFang SC","Microsoft YaHei","SF Pro Display",sans-serif;background:linear-gradient(160deg,#0a0e1c,#131a2e 45%,#2b1a3a);background-size:200% 200%;animation:gradientShift 15s ease infinite;margin:0;padding:20px;color:#f8fafc;min-height:100vh;position:relative;overflow-x:hidden}
+  body::before{content:"";position:fixed;inset:0;background:radial-gradient(600px 400px at 15% 10%,rgba(245,158,11,0.22),transparent 60%),radial-gradient(500px 400px at 85% 20%,rgba(139,92,246,0.22),transparent 60%),radial-gradient(500px 400px at 70% 90%,rgba(251,113,133,0.18),transparent 60%);filter:blur(80px);opacity:0.35;animation:glowBreathe 12s ease-in-out infinite;pointer-events:none;z-index:0}
   body>*{position:relative;z-index:1}
   .wrap{max-width:980px;margin:0 auto;position:relative;z-index:1}
-  h1{font-size:22px;font-weight:800;letter-spacing:0.03em;margin:.2em 0;background:linear-gradient(90deg,#22d3ee,#818cf8,#c084fc);-webkit-background-clip:text;background-clip:text;color:transparent} h1 span{font-size:13px;color:rgba(255,255,255,0.72);font-weight:normal;-webkit-text-fill-color:rgba(255,255,255,0.72)}
+  h1{font-size:22px;font-weight:800;letter-spacing:0.03em;margin:.2em 0;background:linear-gradient(90deg,#22d3ee,#818cf8,#c084fc);background-size:200% auto;animation:gradientShift 6s ease infinite;-webkit-background-clip:text;background-clip:text;color:transparent} h1 span{font-size:13px;color:rgba(255,255,255,0.72);font-weight:normal;-webkit-text-fill-color:rgba(255,255,255,0.72)}
   h3{font-size:15px;font-weight:700;margin:22px 0 8px;color:#f8fafc} h3 span{color:rgba(255,255,255,0.72);font-weight:normal}
   .hint{color:rgba(255,255,255,0.72);font-size:12px;line-height:1.7;margin:8px 0 0}
   button{cursor:pointer;border:1px solid rgba(255,255,255,0.35);border-radius:999px;font-size:14px;font-weight:700;letter-spacing:0.02em;padding:9px 18px;font-family:inherit;transition:transform 0.2s ease,filter 0.2s ease,box-shadow 0.2s ease}
   button:hover{transform:translateY(-1px);filter:brightness(1.08)}
-  button.primary{background:linear-gradient(135deg,#22d3ee,#818cf8,#c084fc);color:#fff;box-shadow:0 8px 24px rgba(129,140,248,0.45)}
+  button.primary{background:linear-gradient(135deg,#22d3ee,#818cf8,#c084fc);background-size:200% 200%;animation:gradientShift 8s ease infinite;color:#fff;box-shadow:0 8px 24px rgba(129,140,248,0.45)}
   button.primary.ghost{background:rgba(255,255,255,0.12);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:#f8fafc;border:1px solid rgba(255,255,255,0.35);box-shadow:none}
   button.mini{background:rgba(255,255,255,0.12);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);color:#f8fafc;padding:5px 14px;margin:3px;font-size:13px}
-  button.danger{background:linear-gradient(135deg,#fb7185,#f43f5e);color:#fff;box-shadow:0 8px 24px rgba(244,63,94,0.35)}
+  button.danger{background:linear-gradient(135deg,#fb7185,#f43f5e);background-size:200% 200%;animation:gradientShift 8s ease infinite;color:#fff;box-shadow:0 8px 24px rgba(244,63,94,0.35)}
   button:disabled{opacity:.55;cursor:not-allowed}
   .panel{background:rgba(255,255,255,0.14);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(255,255,255,0.35);border-radius:20px;padding:16px 18px;box-shadow:0 8px 32px rgba(0,0,0,0.18),inset 0 1px 0 rgba(255,255,255,0.4);margin-bottom:14px;color:#f8fafc}
   .row{display:flex;align-items:center;gap:10px;margin:10px 0;flex-wrap:wrap}
@@ -1914,6 +1956,8 @@ async function handleQrManagePage(DATABASE, domain) {
   .card .thumb{max-width:56px;max-height:56px;border-radius:12px;object-fit:cover;margin-left:8px;vertical-align:top}
   .card .btns{flex:none;text-align:right;max-width:190px}
   @media (max-width:768px){body{padding:16px}.card{flex-wrap:wrap}.card .btns{max-width:100%;text-align:left}}
+  @keyframes gradientShift{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+  @keyframes glowBreathe{0%,100%{opacity:0.35}50%{opacity:0.5}}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" integrity="sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1" crossorigin="anonymous"></script>
 </head>
