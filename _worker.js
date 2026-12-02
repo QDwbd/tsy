@@ -1,15 +1,129 @@
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MEDIA_CACHE_TTL = 60 * 60 * 24 * 365;
 const BING_CACHE_TTL = 60 * 60 * 6;
+const FILE_PATH_TTL_MS = 60 * 60 * 1000;
+const MAX_LOCAL_CACHE_ITEMS = 100;
+const UPLOAD_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const UPLOAD_RATE_LIMIT_MAX = 5;
+const FAVICON_DATA_URI = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E4%B8%87%3C/text%3E%3C/svg%3E";
 const HTML_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), geolocation=()'
+  'Permissions-Policy': 'camera=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; img-src 'self' data: https: blob:; media-src 'self' https: blob:; font-src 'self' data: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; connect-src 'self' https://cn.bing.com https://api.telegram.org; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 };
-const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov']);
-const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'weba']);
+const EXT_TO_MIME = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
+  m4a: 'audio/mp4', aac: 'audio/mp4', flac: 'audio/flac', opus: 'audio/ogg', weba: 'audio/webm'
+};
+const MIME_TO_EXT = {};
+for (const [ext, mime] of Object.entries(EXT_TO_MIME)) {
+  if (!MIME_TO_EXT[mime]) MIME_TO_EXT[mime] = ext;
+}
+MIME_TO_EXT['audio/x-wav'] = 'wav'; MIME_TO_EXT['audio/wave'] = 'wav';
+MIME_TO_EXT['audio/x-m4a'] = 'm4a'; MIME_TO_EXT['application/ogg'] = 'ogg';
+const VIDEO_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('video/')));
+const AUDIO_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('audio/')));
+const IMAGE_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('image/')));
+function clientError(status, message) { const e = new Error(message); e.status = status; return e; }
+function isClientError(e) { return !!(e && e.status && e.status >= 400 && e.status < 500); }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function putCache(ctx, cache, key, response) {
+  try {
+    if (ctx && typeof ctx.waitUntil === 'function') { ctx.waitUntil(cache.put(key, response).catch(() => {})); return Promise.resolve(); }
+  } catch (_) {   }
+  return cache.put(key, response).catch(() => {});
+}
+const uploadRateLimitStore = new Map();
+function getClientIp(request) {
+  const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || '';
+  return ip.split(',')[0].trim() || 'unknown';
+}
+function checkUploadRateLimit(request, route) {
+  const now = Date.now();
+  const key = getClientIp(request) + ':' + route;
+  let hits = uploadRateLimitStore.get(key) || [];
+  hits = hits.filter(t => now - t < UPLOAD_RATE_LIMIT_WINDOW_MS);
+  if (hits.length >= UPLOAD_RATE_LIMIT_MAX) { uploadRateLimitStore.set(key, hits); return false; }
+  hits.push(now); uploadRateLimitStore.set(key, hits);
+  if (uploadRateLimitStore.size > 5000) {
+    for (const [k, v] of uploadRateLimitStore) if (!v.length || now - v[v.length - 1] >= UPLOAD_RATE_LIMIT_WINDOW_MS) uploadRateLimitStore.delete(k);
+  }
+  return true;
+}
+async function sha256Hex(arrayBuffer) {
+  const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
+  return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function bytesToAscii(bytes, off, len) { let s = ''; for (let i = 0; i < len; i++) s += String.fromCharCode(bytes[off + i] || 0); return s; }
+function startsWith(bytes, sig) { if (bytes.length < sig.length) return false; for (let i = 0; i < sig.length; i++) if (bytes[i] !== sig[i]) return false; return true; }
+function detectMagicType(bytes) {
+  if (startsWith(bytes, [0xff, 0xd8, 0xff])) return 'jpg';
+  if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
+  if (startsWith(bytes, [0x47, 0x49, 0x46, 0x38])) return 'gif';
+  if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && bytesToAscii(bytes, 8, 4) === 'WEBP') return 'webp';
+  if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && bytesToAscii(bytes, 8, 4) === 'WAVE') return 'wav';
+  if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return 'webm';
+  if (bytes.length >= 12 && bytesToAscii(bytes, 4, 4) === 'ftyp') {
+    const brand = bytesToAscii(bytes, 8, 4);
+    if (brand.startsWith('qt')) return 'mov';
+    if (brand === 'M4A ') return 'm4a';
+    return 'mp4';
+  }
+  if (startsWith(bytes, [0x49, 0x44, 0x33]) || startsWith(bytes, [0xff, 0xfb]) || startsWith(bytes, [0xff, 0xf3])) return 'mp3';
+  if (startsWith(bytes, [0x4f, 0x67, 0x67, 0x53])) return 'ogg';
+  if (startsWith(bytes, [0x66, 0x4c, 0x61, 0x43])) return 'flac';
+  if (startsWith(bytes, [0xff, 0xf1]) || startsWith(bytes, [0xff, 0xf9])) return 'aac';
+  return null;
+}
+function validateMagicBytes(arrayBuffer, ext) {
+  if (!arrayBuffer) return true;
+  const detected = detectMagicType(new Uint8Array(arrayBuffer.slice(0, 16)));
+  if (!detected) return true;
+  if (detected === ext) return true;
+  const sameGroup = [['jpg', 'jpeg'], ['webm', 'weba'], ['ogg', 'oga', 'opus'], ['mp4', 'mov', 'm4a']];
+  return sameGroup.some(g => g.includes(detected) && g.includes(ext));
+}
+let schemaPromise = null;
+async function ensureSchema(DATABASE) {
+  if (schemaPromise) return schemaPromise;
+  schemaPromise = (async () => {
+    try {
+      await DATABASE.prepare(`CREATE TABLE IF NOT EXISTS media (
+        url TEXT PRIMARY KEY, fileId TEXT NOT NULL, sha256 TEXT,
+        size INTEGER, mime TEXT, created_at INTEGER,
+        file_path TEXT, file_path_at INTEGER)`).run();
+      await DATABASE.prepare(`CREATE TABLE IF NOT EXISTS qr_slots (
+        id TEXT PRIMARY KEY, url TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER)`).run();
+      for (const col of [
+        'ADD COLUMN sha256 TEXT', 'ADD COLUMN size INTEGER',
+        'ADD COLUMN mime TEXT', 'ADD COLUMN created_at INTEGER',
+        'ADD COLUMN file_path TEXT', 'ADD COLUMN file_path_at INTEGER',
+      ]) {
+        try { await DATABASE.prepare(`ALTER TABLE media ${col}`).run(); }
+        catch (_) {   }
+      }
+      for (const idx of [
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_sha256 ON media(sha256)',
+        'CREATE INDEX IF NOT EXISTS idx_media_created_at ON media(created_at DESC)',
+        'CREATE INDEX IF NOT EXISTS idx_qr_slots_created_at ON qr_slots(created_at DESC)',
+      ]) {
+        try { await DATABASE.prepare(idx).run(); } catch (_) {   }
+      }
+    } catch (e) {
+      console.error('建表失败, 将用旧表回退逻辑继续:', e);
+      schemaPromise = null;
+      throw e;
+    }
+  })();
+  return schemaPromise;
+}
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
     const domain = normalizeDomain(env.DOMAIN);
     const DATABASE = env.DATABASE;
@@ -22,6 +136,7 @@ export default {
     if (!DATABASE || !domain || !TG_BOT_TOKEN || !TG_CHAT_ID) {
       return jsonResponse({ error: '服务未完成配置，请检查 DATABASE、DOMAIN、TG_BOT_TOKEN、TG_CHAT_ID。' }, 500);
     }
+    try { await ensureSchema(DATABASE); } catch (_) {   }
     const slotPageMatch = pathname.match(/^\/q\/([^/]+)$/);
     if (slotPageMatch) {
       const slotId = slotPageMatch[1];
@@ -30,12 +145,14 @@ export default {
       return methodNotAllowed('GET, HEAD, POST');
     }
     if (pathname === '/qr' || pathname === '/qr/') {
-      if (!authenticate(request, USERNAME, PASSWORD)) return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+      const authErr = requireAuth(request, USERNAME, PASSWORD);
+      if (authErr) return authErr;
       if (request.method === 'GET' || request.method === 'HEAD') return await handleQrManagePage(DATABASE, domain);
       return methodNotAllowed('GET, HEAD');
     }
     if (pathname === '/qr/slots') {
-      if (!authenticate(request, USERNAME, PASSWORD)) return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+      const authErr = requireAuth(request, USERNAME, PASSWORD);
+      if (authErr) return authErr;
       if (request.method === 'POST') return await handleCreateQrSlot(DATABASE, domain, request);
       if (request.method === 'GET' || request.method === 'HEAD') return await handleListQrSlots(DATABASE, domain, request);
       return methodNotAllowed('GET, POST');
@@ -43,42 +160,48 @@ export default {
     const slotApiMatch = pathname.match(/^\/qr\/slots\/([^/]+)$/);
     if (slotApiMatch) {
       if (request.method === 'DELETE') {
-        if (!authenticate(request, USERNAME, PASSWORD)) return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+        const authErr = requireAuth(request, USERNAME, PASSWORD);
+        if (authErr) return authErr;
         return await handleDeleteQrSlot(DATABASE, slotApiMatch[1]);
       }
       return methodNotAllowed('DELETE');
     }
     switch (pathname) {
       case '/':
-        return await handleRootRequest(request, USERNAME, PASSWORD, enableAuth);
+        return await handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx);
       case `/${adminPath}`:
         return await handleAdminRequest(DATABASE, request, USERNAME, PASSWORD);
       case '/upload':
         return request.method === 'POST' ? await handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) : methodNotAllowed('POST');
       case '/bing-images':
-        return request.method === 'GET' ? handleBingImagesRequest(request) : methodNotAllowed('GET');
+        return request.method === 'GET' ? handleBingImagesRequest(request, ctx) : methodNotAllowed('GET');
       case '/delete-images':
         return handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD);
       default:
-        return request.method === 'GET' || request.method === 'HEAD' ? await handleImageRequest(request, DATABASE, TG_BOT_TOKEN) : methodNotAllowed('GET, HEAD');
+        return request.method === 'GET' || request.method === 'HEAD' ? await handleImageRequest(request, DATABASE, TG_BOT_TOKEN, ctx) : methodNotAllowed('GET, HEAD');
     }
   }
 };
+function unauthorized() {
+  return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"', ...HTML_SECURITY_HEADERS } });
+}
+function requireAuth(request, USERNAME, PASSWORD) {
+  return authenticate(request, USERNAME, PASSWORD) ? null : unauthorized();
+}
 function authenticate(request, USERNAME, PASSWORD) {
   const authHeader = request.headers.get('Authorization');
   if (!authHeader) return false;
   return isValidCredentials(authHeader, USERNAME, PASSWORD);
 }
-async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
+async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return methodNotAllowed('GET, HEAD');
   }
   const cache = caches.default;
   const cacheKey = new Request(request.url);
   if (enableAuth) {
-      if (!authenticate(request, USERNAME, PASSWORD)) {
-          return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
-      }
+      const authErr = requireAuth(request, USERNAME, PASSWORD);
+      if (authErr) return authErr;
   }
   const cachedResponse = await cache.match(cacheKey);
   if (cachedResponse) {
@@ -93,14 +216,14 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
   <meta name="description" content="万物-基于Workers的万物服务">
   <meta name="keywords" content="万物,Workers万物, Cloudflare, Workers,telegra.ph, 万物">
   <title>万物-基于Workers的万物服务</title>
-  <link rel="icon" href="https://p1.meituan.net/csc/c195ee91001e783f39f41ffffbbcbd484286.ico" type="image/x-icon">
+  <link rel="icon" href="${FAVICON_DATA_URI}" type="image/x-icon">
   <link rel="preconnect" href="https://cdnjs.cloudflare.com">
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="preconnect" href="https://cn.bing.com">
-  <link href="https://stackpath.bootstrapcdn.com/bootstrap/4.6.1/css/bootstrap.min.css" rel="stylesheet" />
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap-fileinput/css/fileinput.min.css" rel="stylesheet" />
-  <link href="https://cdnjs.cloudflare.com/ajax/libs/toastr.js/2.1.4/toastr.min.css" rel="stylesheet" />
-  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css" type="text/css" rel="stylesheet" />
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/4.6.1/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-zCbKRCUGaJDkqS1kPbPd7TveP5iyJE0EjAuZQTgFLD2ylzuqKfdKlfG/eSrtxUkn" crossorigin="anonymous" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-fileinput@5.5.4/css/fileinput.min.css" rel="stylesheet" integrity="sha384-050tnT6Rut24geHR4sQumlpn2H7W45Kz2EkFiUV+yEY9Q0A0hyXX30bzjNo0DCUh" crossorigin="anonymous" />
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/toastr.js/2.1.4/toastr.min.css" rel="stylesheet" integrity="sha384-YzEqZ2pBV0i9OmlTyoz75PqwTR8If8GsXBv7HLQclEVqIC3VxIt98/U94ES6CJTR" crossorigin="anonymous" />
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css" type="text/css" rel="stylesheet" integrity="sha384-DyZ88mC6Up2uqS4h/KRgHuoeGwBcD4Ng9SiP4dIRy0EXTlnuz47vAwmeGwVChigm" crossorigin="anonymous" />
   <style>
       body {
           margin: 0;
@@ -272,10 +395,10 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
           </form>
       </div>
       <p class="project-link"> GitHub - <a href="https://github.com/QDwbd" target="_blank" rel="noopener noreferrer">qing</a> &nbsp;|&nbsp; <a href="/qr" rel="noopener noreferrer">二维码</a></p>
-      <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js" type="application/javascript"></script>
-      <script src="https://cdn.jsdelivr.net/npm/bootstrap-fileinput/js/fileinput.min.js" type="application/javascript"></script>
-      <script src="https://cdn.jsdelivr.net/npm/bootstrap-fileinput/js/locales/zh.min.js" type="application/javascript"></script>
-      <script src="https://cdnjs.cloudflare.com/ajax/libs/toastr.js/2.1.4/toastr.min.js" type="application/javascript"></script>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js" type="application/javascript" integrity="sha384-vtXRMe3mGCbOeY7l30aIg8H9p3GdeSe4IFlP6G8JMa7o7lXvnz3GFKzPxzJdPfGK" crossorigin="anonymous"></script>
+      <script src="https://cdn.jsdelivr.net/npm/bootstrap-fileinput@5.5.4/js/fileinput.min.js" type="application/javascript" integrity="sha384-a5qk6ZtznOuv6rw6puJRJvm+UYoBkduX9/aa1v+hI0GiPTqTX6D3Et5t1s2YEVuk" crossorigin="anonymous"></script>
+      <script src="https://cdn.jsdelivr.net/npm/bootstrap-fileinput@5.5.4/js/locales/zh.min.js" type="application/javascript" integrity="sha384-PriT6voqWGiQJIxCCqJKA3KgB4KNVDjtywGHWn6hSM/nKw1nzFEIG7jE3cqn7GEB" crossorigin="anonymous"></script>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/toastr.js/2.1.4/toastr.min.js" type="application/javascript" integrity="sha384-VDls8ImYGI8SwVxpmjX2Bn27U2TcNodzTNROTusVEWO55+lmL+H9NczoQJk6mwZR" crossorigin="anonymous"></script>
       <script>
       async function fetchBingImages() {
         try {
@@ -344,9 +467,16 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
             }
           }
         }
+        function readUploadCache() {
+            try { const d = JSON.parse(localStorage.getItem('uploadCache')); return Array.isArray(d) ? d : []; }
+            catch (e) { return []; }
+        }
+        function writeUploadCache(cacheData) {
+            try { localStorage.setItem('uploadCache', JSON.stringify(cacheData)); }
+            catch (e) { }
+        }
         function getCachedData(fileHash) {
-            const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
-            return cacheData.find(item => item.hash === fileHash);
+            return readUploadCache().find(item => item.hash === fileHash);
         }
         function handleCachedFile(cachedData) {
             if (!originalImageURLs.includes(cachedData.url)) {
@@ -367,20 +497,18 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
           return hashArray.map(byte => byte.toString(16).padStart(2, '0')).join('');
         }
         function isFileInCache(fileHash) {
-          const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
-          return cacheData.some(item => item.hash === fileHash);
+          return readUploadCache().some(item => item.hash === fileHash);
         }
         async function uploadFile(file, fileHash) {
           try {
             toastr.info('上传中...', '', { timeOut: 0 });
             const interfaceInfo = {
-              acceptTypes: 'image/*,video/*,audio/*',
+              acceptTypes: ${JSON.stringify(Object.values(EXT_TO_MIME))},
               maxFileSize: ${MAX_FILE_SIZE},
             };
-            const acceptedTypes = interfaceInfo.acceptTypes.split(',');
-            const isAcceptedType = acceptedTypes.some(type => {
-              return type.includes('*') ? file.type.startsWith(type.split('/')[0]) : file.type === type;
-            });
+            const acceptedTypes = ${JSON.stringify(Object.values(EXT_TO_MIME))};
+            const isAcceptedType = acceptedTypes.includes(file.type) ||
+              file.type.startsWith('image/') || file.type.startsWith('video/') || file.type.startsWith('audio/');
             if (!isAcceptedType) {
               toastr.error('仅支持图片、视频或音频格式的文件。');
               return;
@@ -493,12 +621,13 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
         }
         function saveToLocalCache(url, fileName, fileHash) {
           const timestamp = new Date().toLocaleString('zh-CN', { hour12: false });
-          const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
+          const cacheData = readUploadCache().filter(item => item.hash !== fileHash);
           cacheData.push({ url, fileName, hash: fileHash, timestamp });
-          localStorage.setItem('uploadCache', JSON.stringify(cacheData));
+          while (cacheData.length > ${MAX_LOCAL_CACHE_ITEMS}) cacheData.shift();
+          writeUploadCache(cacheData);
         }
         $('#viewCacheBtn').on('click', function() {
-          const cacheData = JSON.parse(localStorage.getItem('uploadCache')) || [];
+          const cacheData = readUploadCache();
           const cacheContent = $('#cacheContent');
           cacheContent.empty();
           if (isCacheVisible) {
@@ -508,8 +637,7 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
             isCacheVisible = false;
           } else {
             if (cacheData.length > 0) {
-              cacheData.reverse();
-              cacheData.forEach((item) => {
+              cacheData.slice().reverse().forEach((item) => {
                 const listItem = $('<div class="cache-item"></div>')
                   .text(item.timestamp + ' - ' + item.fileName)
                   .data('url', item.url);
@@ -533,7 +661,7 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
           adjustTextareaHeight($('#fileLink')[0]);
         });
       });
-    </script>    
+    </script>
 <script>
 (function () {
   var btn = document.getElementById('recBtn');
@@ -686,24 +814,22 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth) {
 })();
 </script>
 </body>
-</html>  
+</html>
 `, { headers: { 'Content-Type': 'text/html;charset=UTF-8', 'Cache-Control': 'public, max-age=300', ...HTML_SECURITY_HEADERS } });
-  await cache.put(cacheKey, response.clone());
+  await putCache(ctx, cache, cacheKey, response.clone());
   return response;
 }
 async function handleAdminRequest(DATABASE, request, USERNAME, PASSWORD) {
-  if (!authenticate(request, USERNAME, PASSWORD)) {
-    return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
-  }
-  return await generateAdminPage(DATABASE);
+  const authErr = requireAuth(request, USERNAME, PASSWORD);
+  if (authErr) return authErr;
+  return await generateAdminPage(DATABASE, request);
 }
 function isValidCredentials(authHeader, USERNAME, PASSWORD) {
   if (!USERNAME || !PASSWORD || !authHeader.startsWith('Basic ')) return false;
   try {
-    const base64Credentials = authHeader.slice(6);
-    const separatorIndex = atob(base64Credentials).indexOf(':');
+    const credentials = atob(authHeader.slice(6));
+    const separatorIndex = credentials.indexOf(':');
     if (separatorIndex === -1) return false;
-    const credentials = atob(base64Credentials);
     const username = credentials.slice(0, separatorIndex);
     const password = credentials.slice(separatorIndex + 1);
     return safeEqual(username, USERNAME) && safeEqual(password, PASSWORD);
@@ -712,10 +838,10 @@ function isValidCredentials(authHeader, USERNAME, PASSWORD) {
   }
 }
 function safeEqual(value, expected) {
-  if (value.length !== expected.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < value.length; i++) {
-    mismatch |= value.charCodeAt(i) ^ expected.charCodeAt(i);
+  const len = Math.max(value.length, expected.length);
+  let mismatch = value.length === expected.length ? 0 : 1;
+  for (let i = 0; i < len; i++) {
+    mismatch |= (value.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
   }
   return mismatch === 0;
 }
@@ -728,11 +854,11 @@ function normalizeAdminPath(adminPath) {
 function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers }
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...HTML_SECURITY_HEADERS, ...headers }
   });
 }
 function methodNotAllowed(allowedMethods) {
-  return new Response('Method Not Allowed', { status: 405, headers: { Allow: allowedMethods } });
+  return new Response('Method Not Allowed', { status: 405, headers: { Allow: allowedMethods, ...HTML_SECURITY_HEADERS } });
 }
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, char => ({
@@ -743,30 +869,37 @@ function escapeHtml(value) {
     "'": '&#39;'
   }[char]));
 }
-function getSafeFileExtension(file) {
+function getSafeFileExtension(file, arrayBuffer) {
   const extension = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
-  const allowedExtensions = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'webm', 'mov', 'mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'weba']);
-  if (allowedExtensions.has(extension)) return extension;
-  if (file.type === 'image/jpeg') return 'jpg';
-  if (file.type === 'image/png') return 'png';
-  if (file.type === 'image/gif') return 'gif';
-  if (file.type === 'image/webp') return 'webp';
-  if (file.type === 'video/mp4') return 'mp4';
-  if (file.type === 'video/webm') return 'webm';
-  if (file.type === 'video/quicktime') return 'mov';
-  if (file.type === 'audio/mpeg') return 'mp3';
-  if (file.type === 'audio/wav' || file.type === 'audio/x-wav' || file.type === 'audio/wave') return 'wav';
-  if (file.type === 'audio/ogg' || file.type === 'application/ogg') return 'ogg';
-  if (file.type === 'audio/webm') return 'weba';
-  if (file.type === 'audio/mp4' || file.type === 'audio/x-m4a') return 'm4a';
-  if (file.type === 'audio/aac') return 'aac';
-  if (file.type === 'audio/flac') return 'flac';
-  if (file.type === 'audio/opus') return 'opus';
-  throw new Error('不支持的文件扩展名');
+  if (EXT_TO_MIME[extension]) {
+    if (file.type && file.type.split('/')[0] !== EXT_TO_MIME[extension].split('/')[0]) {
+      throw clientError(400, '文件类型与扩展名不匹配');
+    }
+    if (arrayBuffer && !validateMagicBytes(arrayBuffer, extension)) {
+      throw clientError(400, '文件内容与扩展名不匹配');
+    }
+    return extension;
+  }
+  const fromMime = MIME_TO_EXT[file.type];
+  if (fromMime) {
+    if (arrayBuffer && !validateMagicBytes(arrayBuffer, fromMime)) {
+      throw clientError(400, '文件内容与扩展名不匹配');
+    }
+    return fromMime;
+  }
+  throw clientError(400, '不支持的文件扩展名');
 }
-async function generateAdminPage(DATABASE) {
-  const mediaData = await fetchMediaData(DATABASE);
-  const mediaHtml = mediaData.map(({ url }) => {
+async function generateAdminPage(DATABASE, request) {
+  let page = 1, per = 50;
+  try {
+    const u = new URL(request.url);
+    const pp = parseInt(u.searchParams.get('page'), 10);
+    const nn = parseInt(u.searchParams.get('per'), 10);
+    if (!isNaN(pp) && pp >= 1) page = Math.floor(pp);
+    if (!isNaN(nn) && nn >= 1 && nn <= 200) per = Math.floor(nn);
+  } catch (e) {   }
+  const { items: mediaData, total, totalPages, page: curPage, per: curPer } = await fetchMediaData(DATABASE, page, per);
+  const mediaHtml = mediaData.map(({ url, created_at }) => {
     const safeUrl = escapeHtml(url);
     const fileExtension = url.split('.').pop().toLowerCase();
     const timestamp = url.split('/').pop().split('.')[0];
@@ -786,7 +919,7 @@ async function generateAdminPage(DATABASE) {
       ` : `
         <img class="gallery-image lazy" data-src="${safeUrl}" alt="Image">
       `}
-      <div class="upload-time">上传时间: ${new Date(parseInt(timestamp)).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</div>
+      <div class="upload-time">上传时间: ${new Date(created_at || parseInt(timestamp)).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</div>
     </div>
     `;
   }).join('');
@@ -795,7 +928,7 @@ async function generateAdminPage(DATABASE) {
   <html>
   <head>
     <title>图库</title>
-    <link rel="icon" href="https://p1.meituan.net/csc/c195ee91001e783f39f41ffffbbcbd484286.ico" type="image/x-icon">
+    <link rel="icon" href="${FAVICON_DATA_URI}" type="image/x-icon">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
       body {
@@ -1079,7 +1212,8 @@ async function generateAdminPage(DATABASE) {
   <body>
     <div class="header">
       <div class="header-left">
-        <span>媒体文件 ${mediaData.length} 个</span>
+        <span>媒体文件 ${total} 个</span>
+        <span>第 ${curPage} / ${totalPages} 页</span>
         <span>已选中: <span id="selected-count">0</span>个</span>
       </div>
       <div class="header-right hidden">
@@ -1099,47 +1233,101 @@ async function generateAdminPage(DATABASE) {
       ${mediaHtml}
     </div>
     <div class="footer">
+      ${curPage > 1 ? `<a href="?page=${curPage - 1}&per=${curPer}">上一页</a>` : ''}
+      ${curPage < totalPages ? `<a href="?page=${curPage + 1}&per=${curPer}">下一页</a>` : ''}
       到底啦
     </div>
   </body>
-  </html>  
+  </html>
   `;
   return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', ...HTML_SECURITY_HEADERS } });
 }
-async function fetchMediaData(DATABASE) {
-  const result = await DATABASE.prepare('SELECT url, fileId FROM media').all();
-  const mediaData = result.results.map(row => {
-    const timestamp = parseInt(row.url.split('/').pop().split('.')[0]);
-    return { fileId: row.fileId, url: row.url, timestamp: timestamp };
-  });
-  mediaData.sort((a, b) => b.timestamp - a.timestamp);
-  return mediaData.map(({ fileId, url }) => ({ fileId, url }));
+async function fetchMediaData(DATABASE, page = 1, per = 50) {
+  page = Math.max(1, Math.floor(page) || 1);
+  per = Math.min(200, Math.max(1, Math.floor(per) || 50));
+  try {
+    const totalRow = await DATABASE.prepare('SELECT COUNT(*) AS c FROM media').first();
+    const total = (totalRow && totalRow.c) || 0;
+    const totalPages = Math.max(1, Math.ceil(total / per));
+    if (page > totalPages) page = totalPages;
+    const offset = (page - 1) * per;
+    const result = await DATABASE.prepare('SELECT url, fileId, created_at FROM media ORDER BY created_at DESC LIMIT ? OFFSET ?').bind(per, offset).all();
+    const items = (result.results || []).map(row => ({ fileId: row.fileId, url: row.url, created_at: row.created_at || null }));
+    return { items, total, page, per, totalPages };
+  } catch (e) {
+    console.warn('fetchMediaData 分页查询失败, 回退旧版全量排序:', e);
+    const result = await DATABASE.prepare('SELECT url, fileId FROM media').all();
+    const all = (result.results || []).map(row => {
+      const ts = parseInt(String(row.url).split('/').pop().split('.')[0], 10);
+      return { fileId: row.fileId, url: row.url, created_at: Number.isFinite(ts) ? ts : null, _ts: ts };
+    });
+    all.sort((a, b) => (b._ts || 0) - (a._ts || 0));
+    const total = all.length;
+    const totalPages = Math.max(1, Math.ceil(total / per));
+    if (page > totalPages) page = totalPages;
+    const items = all.slice((page - 1) * per, page * per).map(({ fileId, url, created_at }) => ({ fileId, url, created_at }));
+    return { items, total, page, per, totalPages };
+  }
+}
+async function findMediaBySha256(DATABASE, sha256) {
+  try {
+    const row = await DATABASE.prepare('SELECT url FROM media WHERE sha256 = ?').bind(sha256).first();
+    return row ? row.url : null;
+  } catch (e) { return null; }
+}
+async function insertMediaRow(DATABASE, row) {
+  try {
+    await DATABASE.prepare('INSERT INTO media (url, fileId, sha256, size, mime, created_at, file_path, file_path_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL) ON CONFLICT(url) DO NOTHING').bind(row.url, row.fileId, row.sha256, row.size, row.mime, row.created_at).run();
+    return;
+  } catch (e) {
+    await DATABASE.prepare('INSERT INTO media (url, fileId) VALUES (?, ?) ON CONFLICT(url) DO NOTHING').bind(row.url, row.fileId).run();
+  }
+}
+async function getMediaRow(DATABASE, url) {
+  try {
+    return await DATABASE.prepare('SELECT url, fileId, sha256, size, mime, created_at, file_path, file_path_at FROM media WHERE url = ?').bind(url).first();
+  } catch (e) {
+    return await DATABASE.prepare('SELECT url, fileId FROM media WHERE url = ?').bind(url).first();
+  }
 }
 async function handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
   try {
-    if (enableAuth && !authenticate(request, USERNAME, PASSWORD)) {
-      return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
+    if (enableAuth) {
+      const authErr = requireAuth(request, USERNAME, PASSWORD);
+      if (authErr) return authErr;
+    }
+    if (!checkUploadRateLimit(request, 'upload')) {
+      return jsonResponse({ error: '上传过于频繁，请稍后再试' }, 429);
     }
     const formData = await request.formData();
     const file = formData.get('file');
     const url = await uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID);
     return jsonResponse({ data: url });
   } catch (error) {
-    console.error('内部服务器错误:', error);
-    return jsonResponse({ error: error.message }, 400);
+    console.error('上传失败:', error);
+    if (isClientError(error)) return jsonResponse({ error: error.message }, error.status);
+    return jsonResponse({ error: '服务器内部错误，请稍后重试' }, 500);
   }
 }
 async function uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
-  if (!file || typeof file === 'string') throw new Error('缺少文件');
-  if (!file.type.startsWith('image/') && !file.type.startsWith('video/') && !file.type.startsWith('audio/')) throw new Error('仅支持图片、视频或音频格式的文件。');
-  if (file.size > MAX_FILE_SIZE) throw new Error('文件必须≤20MB');
+  if (!file || typeof file === 'string') throw clientError(400, '缺少文件');
+  if (!file.type.startsWith('image/') && !file.type.startsWith('video/') && !file.type.startsWith('audio/')) throw clientError(400, '仅支持图片、视频或音频格式的文件。');
+  if (file.size > MAX_FILE_SIZE) throw clientError(400, '文件必须≤20MB');
+  const arrayBuffer = await file.arrayBuffer();
+  const sha256 = await sha256Hex(arrayBuffer);
+  const fileExtension = getSafeFileExtension(file, arrayBuffer);
+  const mime = EXT_TO_MIME[fileExtension];
+  const existingUrl = await findMediaBySha256(DATABASE, sha256);
+  if (existingUrl) return existingUrl;
   const uploadFormData = new FormData();
   uploadFormData.append("chat_id", TG_CHAT_ID);
-  uploadFormData.append("document", file);
+  uploadFormData.append("document", new File([arrayBuffer], file.name, { type: file.type || mime }));
   const telegramResponse = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument`, { method: 'POST', body: uploadFormData });
   if (!telegramResponse.ok) {
-    const errorData = await telegramResponse.json();
-    throw new Error(errorData.description || '上传到 Telegram 失败');
+    let desc = '';
+    try { const d = await telegramResponse.json(); desc = d.description || ''; } catch (_) {}
+    console.error('Telegram sendDocument 失败:', telegramResponse.status, desc);
+    throw clientError(502, '上传到 Telegram 失败，请稍后重试');
   }
   const responseData = await telegramResponse.json();
   let fileId;
@@ -1148,44 +1336,55 @@ async function uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID)
   else if (responseData.result.voice) fileId = responseData.result.voice.file_id;
   else if (responseData.result.document) fileId = responseData.result.document.file_id;
   else if (responseData.result.sticker) fileId = responseData.result.sticker.file_id;
-  else throw new Error('返回的数据中没有文件 ID');
-  const fileExtension = getSafeFileExtension(file);
-  const timestamp = Date.now();
-  const imageURL = `https://${domain}/${timestamp}.${fileExtension}`;
-  await DATABASE.prepare('INSERT INTO media (url, fileId) VALUES (?, ?) ON CONFLICT(url) DO NOTHING').bind(imageURL, fileId).run();
+  else { console.error('Telegram 返回无 fileId:', responseData); throw clientError(502, '上传到 Telegram 失败，请稍后重试'); }
+  const imageURL = `https://${domain}/${Date.now()}-${sha256.slice(0, 12)}-${crypto.randomUUID().slice(0, 8)}.${fileExtension}`;
+  try {
+    await insertMediaRow(DATABASE, { url: imageURL, fileId, sha256, size: file.size, mime, created_at: Date.now() });
+  } catch (e) {
+    const dupUrl = await findMediaBySha256(DATABASE, sha256);
+    if (dupUrl) return dupUrl;
+    throw e;
+  }
   return imageURL;
 }
-async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN) {
+async function fetchTelegramFilePath(fileId, TG_BOT_TOKEN) {
+  const delays = [200, 400, 800];
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`);
+      if (res.ok) {
+        const fileData = await res.json();
+        if (fileData.ok && fileData.result && fileData.result.file_path) return fileData.result.file_path;
+        lastError = new Error('Telegram 未返回 file_path');
+      } else {
+        lastError = clientError(502, '获取文件失败');
+        if (!(res.status === 429 || res.status >= 500)) break;
+      }
+    } catch (e) { lastError = e; }
+    if (attempt < 2) await sleep(delays[attempt]);
+  }
+  console.error('getFile 失败 (3 次重试后):', lastError);
+  throw clientError(502, '获取文件失败，请稍后重试');
+}
+async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN, ctx) {
   const requestedUrl = request.url;
   const cache = caches.default;
   const cacheKey = new Request(requestedUrl);
   const shouldUseCache = request.method === 'GET' && !request.headers.has('Range');
   const cachedResponse = shouldUseCache ? await cache.match(cacheKey) : null;
   if (cachedResponse) return cachedResponse;
-  const result = await DATABASE.prepare('SELECT fileId FROM media WHERE url = ?').bind(requestedUrl).first();
+  const result = await getMediaRow(DATABASE, requestedUrl);
   if (!result) {
-    const notFoundResponse = new Response('资源不存在', { status: 404 });
-    return notFoundResponse;
+    return new Response('资源不存在', { status: 404, headers: { ...HTML_SECURITY_HEADERS } });
   }
   const fileId = result.fileId;
-  let filePath;
-  let attempts = 0;
-  const maxAttempts = 3;
-  while (attempts < maxAttempts) {
-    const getFilePath = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/getFile?file_id=${fileId}`);
-    if (!getFilePath.ok) {
-      return new Response('getFile请求失败', { status: 500 });
-    }
-    const fileData = await getFilePath.json();
-    if (fileData.ok && fileData.result.file_path) {
-      filePath = fileData.result.file_path;
-      break;
-    }
-    attempts++;
-  }
+  let filePath = (result.file_path && result.file_path_at && Date.now() - result.file_path_at < FILE_PATH_TTL_MS) ? result.file_path : null;
   if (!filePath) {
-    const notFoundResponse = new Response('未找到FilePath', { status: 404 });
-    return notFoundResponse;
+    filePath = await fetchTelegramFilePath(fileId, TG_BOT_TOKEN);
+    try {
+      await DATABASE.prepare('UPDATE media SET file_path = ?, file_path_at = ? WHERE url = ?').bind(filePath, Date.now(), requestedUrl).run();
+    } catch (e) {   }
   }
   const getFileResponse = `https://api.telegram.org/file/bot${TG_BOT_TOKEN}/${filePath}`;
   const telegramRequestHeaders = new Headers();
@@ -1193,58 +1392,47 @@ async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN) {
   if (rangeHeader) telegramRequestHeaders.set('Range', rangeHeader);
   const response = await fetch(getFileResponse, { headers: telegramRequestHeaders });
   if (!response.ok) {
-    return new Response('获取文件内容失败', { status: 500 });
+    console.error('获取文件内容失败:', response.status, requestedUrl);
+    return new Response('获取文件内容失败', { status: 500, headers: { ...HTML_SECURITY_HEADERS } });
   }
   const fileExtension = requestedUrl.split('.').pop().toLowerCase();
-  let contentType = 'text/plain';
-  if (fileExtension === 'jpg' || fileExtension === 'jpeg') contentType = 'image/jpeg';
-  if (fileExtension === 'png') contentType = 'image/png';
-  if (fileExtension === 'gif') contentType = 'image/gif';
-  if (fileExtension === 'webp') contentType = 'image/webp';
-  if (fileExtension === 'mp4') contentType = 'video/mp4';
-  if (fileExtension === 'webm') contentType = 'video/webm';
-  if (fileExtension === 'mov') contentType = 'video/quicktime';
-  if (fileExtension === 'mp3') contentType = 'audio/mpeg';
-  if (fileExtension === 'wav') contentType = 'audio/wav';
-  if (fileExtension === 'weba') contentType = 'audio/webm';
-  if (fileExtension === 'ogg' || fileExtension === 'oga') contentType = 'audio/ogg';
-  if (fileExtension === 'opus') contentType = 'audio/ogg';
-  if (fileExtension === 'm4a' || fileExtension === 'aac') contentType = 'audio/mp4';
-  if (fileExtension === 'flac') contentType = 'audio/flac';
+  const contentType = EXT_TO_MIME[fileExtension] || 'text/plain';
   const headers = new Headers(response.headers);
   headers.set('Content-Type', contentType);
   headers.set('Content-Disposition', 'inline');
   headers.set('Cache-Control', `public, max-age=${MEDIA_CACHE_TTL}, immutable`);
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'DENY');
+  headers.set('Content-Security-Policy', HTML_SECURITY_HEADERS['Content-Security-Policy']);
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   const responseToCache = new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, headers });
   if (shouldUseCache && response.status === 200) {
-    await cache.put(cacheKey, responseToCache.clone());
+    await putCache(ctx, cache, cacheKey, responseToCache.clone());
   }
   return responseToCache;
 }
-async function handleBingImagesRequest(request) {
+async function handleBingImagesRequest(request, ctx) {
   const cache = caches.default;
   const cacheKey = new Request('https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=5');
   const cachedResponse = await cache.match(cacheKey);
   if (cachedResponse) return cachedResponse;
   const res = await fetch(cacheKey);
   if (!res.ok) {
-    return new Response('请求 Bing API 失败', { status: res.status });
+    return new Response('请求 Bing API 失败', { status: res.status, headers: { ...HTML_SECURITY_HEADERS } });
   }
   const bingData = await res.json();
   const images = bingData.images.map(image => ({ url: `https://cn.bing.com${image.url}` }));
   const returnData = { status: true, message: "操作成功", data: images };
-  const response = new Response(JSON.stringify(returnData), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `public, max-age=${BING_CACHE_TTL}` } });
-  await cache.put(cacheKey, response.clone());
+  const response = new Response(JSON.stringify(returnData), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `public, max-age=${BING_CACHE_TTL}`, ...HTML_SECURITY_HEADERS } });
+  await putCache(ctx, cache, cacheKey, response.clone());
   return response;
 }
 async function handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD) {
   if (request.method !== 'POST') {
     return methodNotAllowed('POST');
   }
-  if (!authenticate(request, USERNAME, PASSWORD)) {
-    return new Response('Unauthorized', { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Admin"' } });
-  }
+  const authErr = requireAuth(request, USERNAME, PASSWORD);
+  if (authErr) return authErr;
   try {
     const keysToDelete = await request.json();
     if (!Array.isArray(keysToDelete) || keysToDelete.length === 0) {
@@ -1255,24 +1443,23 @@ async function handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD) 
     }
     const placeholders = keysToDelete.map(() => '?').join(',');
     const result = await DATABASE.prepare(`DELETE FROM media WHERE url IN (${placeholders})`).bind(...keysToDelete).run();
-    if (result.changes === 0) {
+    const deletedCount = (result.meta && result.meta.changes != null) ? result.meta.changes : (result.changes || 0);
+    if (deletedCount === 0) {
       return jsonResponse({ message: '未找到要删除的项' }, 404);
     }
     const cache = caches.default;
-    for (const url of keysToDelete) {
+    await Promise.allSettled(keysToDelete.map(async (url) => {
       const cacheKey = new Request(url);
-      const cachedResponse = await cache.match(cacheKey);
-      if (cachedResponse) {
-        await cache.delete(cacheKey);
-      }
-    }
+      if (await cache.match(cacheKey)) await cache.delete(cacheKey);
+    }));
     return jsonResponse({ message: '删除成功' });
   } catch (error) {
-    return jsonResponse({ error: '删除失败', details: error.message }, 500);
+    console.error('删除失败:', error);
+    return jsonResponse({ error: '删除失败' }, 500);
   }
 }
 function newSlotId() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  return crypto.randomUUID();
 }
 async function handleCreateQrSlot(DATABASE, domain, request) {
   let count = 1;
@@ -1284,17 +1471,19 @@ async function handleCreateQrSlot(DATABASE, domain, request) {
         const n = parseInt(body.count, 10);
         if (!isNaN(n)) count = n;
       }
-    } catch (e) { /* 请求体无法解析时，按默认生成 1 个处理 */ }
+    } catch (e) {   }
   }
   if (!Number.isFinite(count)) count = 1;
   count = Math.max(1, Math.min(50, Math.floor(count)));
   const now = Date.now();
   const created = [];
+  const statements = [];
   for (let i = 0; i < count; i++) {
     const id = newSlotId();
-    await DATABASE.prepare('INSERT INTO qr_slots (id, url, created_at, updated_at) VALUES (?, NULL, ?, NULL)').bind(id, now + i).run();
+    statements.push(DATABASE.prepare('INSERT INTO qr_slots (id, url, created_at, updated_at) VALUES (?, NULL, ?, NULL)').bind(id, now + i));
     created.push({ id: id, slotUrl: 'https://' + domain + '/q/' + id });
   }
+  await DATABASE.batch(statements);
   return jsonResponse({ ok: true, count: created.length, slots: created });
 }
 async function handleListQrSlots(DATABASE, domain, request) {
@@ -1307,7 +1496,7 @@ async function handleListQrSlots(DATABASE, domain, request) {
       if (!isNaN(p) && p >= 1) page = Math.floor(p);
       if (!isNaN(n) && n >= 1 && n <= 200) per = Math.floor(n);
     }
-  } catch (e) { /* 参数异常时使用默认值 */ }
+  } catch (e) {   }
   const totalRow = await DATABASE.prepare('SELECT COUNT(*) AS c FROM qr_slots').first();
   const total = (totalRow && totalRow.c) || 0;
   const totalPages = Math.max(1, Math.ceil(total / per));
@@ -1336,16 +1525,25 @@ async function handleDeleteQrSlot(DATABASE, id) {
 }
 async function handleQrSlotUpload(request, DATABASE, id, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
   try {
+    if (!checkUploadRateLimit(request, 'qr-upload')) {
+      return jsonResponse({ error: '上传过于频繁，请稍后再试' }, 429);
+    }
     const row = await DATABASE.prepare('SELECT url FROM qr_slots WHERE id = ?').bind(id).first();
     if (!row) return jsonResponse({ error: '二维码不存在或已失效' }, 404);
     if (row.url) return jsonResponse({ error: '该二维码已经对应了一个内容了，不能再次上传。' }, 400);
     const formData = await request.formData();
     const file = formData.get('file');
     const url = await uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID);
-    await DATABASE.prepare('UPDATE qr_slots SET url = ?, updated_at = ? WHERE id = ?').bind(url, Date.now(), id).run();
+    const updateResult = await DATABASE.prepare('UPDATE qr_slots SET url = ?, updated_at = ? WHERE id = ? AND url IS NULL').bind(url, Date.now(), id).run();
+    const changed = (updateResult && updateResult.meta && updateResult.meta.changes != null) ? updateResult.meta.changes : updateResult.changes;
+    if (changed !== 1) {
+      return jsonResponse({ error: '该二维码已经对应了一个内容了，不能再次上传。' }, 400);
+    }
     return jsonResponse({ ok: true, url: url, slotUrl: 'https://' + domain + '/q/' + id });
   } catch (error) {
-    return jsonResponse({ error: error.message }, 400);
+    console.error('二维码上传失败:', error);
+    if (isClientError(error)) return jsonResponse({ error: error.message }, error.status);
+    return jsonResponse({ error: '服务器内部错误，请稍后重试' }, 500);
   }
 }
 async function handleQrSlotPage(DATABASE, slotId, domain) {
@@ -1534,7 +1732,7 @@ async function handleQrManagePage(DATABASE, domain) {
   .card .thumb{max-width:56px;max-height:56px;border-radius:8px;object-fit:cover;margin-left:8px;vertical-align:top}
   .card .btns{flex:none;text-align:right;max-width:190px}
 </style>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" integrity="sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1" crossorigin="anonymous"></script>
 </head>
 <body>
 <div class="wrap">
