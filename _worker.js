@@ -1777,6 +1777,13 @@ async function handleQrSlotPage(DATABASE, slotId, domain) {
     return new Response(html, { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...HTML_SECURITY_HEADERS } });
   }
   if (row.url) {
+    const mediaRow = await getMediaRow(DATABASE, row.url);
+    if (!mediaRow) {
+      try { await DATABASE.prepare('UPDATE qr_slots SET url = NULL, updated_at = ? WHERE id = ?').bind(Date.now(), slotId).run(); } catch (_) {   }
+      row.url = null;
+    }
+  }
+  if (row.url) {
     const safeUrl = escapeHtml(row.url);
     const ext = row.url.split('.').pop().toLowerCase();
     let media;
