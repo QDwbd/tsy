@@ -27,6 +27,7 @@ MIME_TO_EXT['audio/x-wav'] = 'wav'; MIME_TO_EXT['audio/wave'] = 'wav';
 MIME_TO_EXT['audio/x-m4a'] = 'm4a'; MIME_TO_EXT['application/ogg'] = 'ogg';
 const VIDEO_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('video/')));
 const AUDIO_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('audio/')));
+const IMAGE_EXTENSIONS = new Set(Object.keys(EXT_TO_MIME).filter(e => EXT_TO_MIME[e].startsWith('image/')));
 function clientError(status, message) { const e = new Error(message); e.status = status; return e; }
 function isClientError(e) { return !!(e && e.status && e.status >= 400 && e.status < 500); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -107,7 +108,7 @@ async function ensureSchema(DATABASE) {
         catch (_) {   }
       }
       for (const idx of [
-        'DROP INDEX IF EXISTS idx_media_sha256',
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_sha256 ON media(sha256)',
         'CREATE INDEX IF NOT EXISTS idx_media_created_at ON media(created_at DESC)',
         'CREATE INDEX IF NOT EXISTS idx_qr_slots_created_at ON qr_slots(created_at DESC)',
       ]) {
@@ -173,7 +174,7 @@ export default {
       case '/upload':
         return request.method === 'POST' ? await handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) : methodNotAllowed('POST');
       case '/bing-images':
-        return request.method === 'GET' ? handleBingImagesRequest(ctx) : methodNotAllowed('GET');
+        return request.method === 'GET' ? handleBingImagesRequest(request, ctx) : methodNotAllowed('GET');
       case '/delete-images':
         return handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD);
       default:
@@ -375,6 +376,12 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           max-height: 200px;
           border-radius: 14px;
           overflow-y: auto;
+      }
+      .cache-title {
+          text-align: left;
+          margin-bottom: 10px;
+          color: #f8fafc;
+          font-weight: 700;
       }
       .cache-item {
           display: block;
@@ -620,6 +627,9 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
           const hashArray = Array.from(new Uint8Array(hashBuffer));
           return hashArray.map(byte => byte.toString(16).padStart(2, '0')).join('');
         }
+        function isFileInCache(fileHash) {
+          return readUploadCache().some(item => item.hash === fileHash);
+        }
         async function uploadFile(file, fileHash) {
           try {
             toastr.info('上传中...', '', { timeOut: 0 });
@@ -856,6 +866,11 @@ async function handleRootRequest(request, USERNAME, PASSWORD, enableAuth, ctx) {
       setErr('无法访问麦克风，请允许麦克风权限后重试');
       resetUI();
     });
+  }
+  function cleanupStream() {
+    clearInterval(state.timer);
+    try { if (state.stream) { state.stream.getTracks().forEach(function (t) { t.stop(); }); } } catch (e) {}
+    state.mr = null; state.stream = null;
   }
   function extForMime(mime) {
     var t = String(mime || '').toLowerCase();
@@ -1302,6 +1317,7 @@ async function generateAdminPage(DATABASE, request) {
       updateDeleteButton();
     }
     function updateDeleteButton() {
+      const deleteButton = document.getElementById('delete-button');
       const countDisplay = document.getElementById('selected-count');
       countDisplay.textContent = selectedCount;
       const headerRight = document.querySelector('.header-right');
@@ -1468,6 +1484,12 @@ async function fetchMediaData(DATABASE, page = 1, per = 50) {
     return { items, total, page, per, totalPages };
   }
 }
+async function findMediaBySha256(DATABASE, sha256) {
+  try {
+    const row = await DATABASE.prepare('SELECT url FROM media WHERE sha256 = ?').bind(sha256).first();
+    return row ? row.url : null;
+  } catch (e) { return null; }
+}
 async function insertMediaRow(DATABASE, row) {
   try {
     await DATABASE.prepare('INSERT INTO media (url, fileId, sha256, size, mime, created_at, file_path, file_path_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL) ON CONFLICT(url) DO NOTHING').bind(row.url, row.fileId, row.sha256, row.size, row.mime, row.created_at).run();
@@ -1478,15 +1500,9 @@ async function insertMediaRow(DATABASE, row) {
 }
 async function getMediaRow(DATABASE, url) {
   try {
-    const exact = await DATABASE.prepare('SELECT url, fileId, sha256, size, mime, created_at, file_path, file_path_at FROM media WHERE url = ?').bind(url).first();
-    if (exact) return exact;
-  } catch (e) {   }
-  let path = url;
-  try { path = new URL(url).pathname; } catch (_) {   }
-  try {
-    return await DATABASE.prepare('SELECT url, fileId, sha256, size, mime, created_at, file_path, file_path_at FROM media WHERE instr(url, ?) > 0').bind(path).first();
+    return await DATABASE.prepare('SELECT url, fileId, sha256, size, mime, created_at, file_path, file_path_at FROM media WHERE url = ?').bind(url).first();
   } catch (e) {
-    return await DATABASE.prepare('SELECT url, fileId FROM media WHERE instr(url, ?) > 0').bind(path).first();
+    return await DATABASE.prepare('SELECT url, fileId FROM media WHERE url = ?').bind(url).first();
   }
 }
 async function handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
@@ -1516,6 +1532,8 @@ async function uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID)
   const sha256 = await sha256Hex(arrayBuffer);
   const fileExtension = getSafeFileExtension(file, arrayBuffer);
   const mime = EXT_TO_MIME[fileExtension];
+  const existingUrl = await findMediaBySha256(DATABASE, sha256);
+  if (existingUrl) return existingUrl;
   const uploadFormData = new FormData();
   uploadFormData.append("chat_id", TG_CHAT_ID);
   uploadFormData.append("document", new File([arrayBuffer], file.name, { type: file.type || mime }));
@@ -1535,7 +1553,13 @@ async function uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID)
   else if (responseData.result.sticker) fileId = responseData.result.sticker.file_id;
   else { console.error('Telegram 返回无 fileId:', responseData); throw clientError(502, '上传到 Telegram 失败，请稍后重试'); }
   const imageURL = `https://${domain}/${Date.now()}-${sha256.slice(0, 12)}-${crypto.randomUUID().slice(0, 8)}.${fileExtension}`;
-  await insertMediaRow(DATABASE, { url: imageURL, fileId, sha256, size: file.size, mime, created_at: Date.now() });
+  try {
+    await insertMediaRow(DATABASE, { url: imageURL, fileId, sha256, size: file.size, mime, created_at: Date.now() });
+  } catch (e) {
+    const dupUrl = await findMediaBySha256(DATABASE, sha256);
+    if (dupUrl) return dupUrl;
+    throw e;
+  }
   return imageURL;
 }
 async function fetchTelegramFilePath(fileId, TG_BOT_TOKEN) {
@@ -1574,7 +1598,7 @@ async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN, ctx) {
   if (!filePath) {
     filePath = await fetchTelegramFilePath(fileId, TG_BOT_TOKEN);
     try {
-      await DATABASE.prepare('UPDATE media SET file_path = ?, file_path_at = ? WHERE url = ?').bind(filePath, Date.now(), result.url).run();
+      await DATABASE.prepare('UPDATE media SET file_path = ?, file_path_at = ? WHERE url = ?').bind(filePath, Date.now(), requestedUrl).run();
     } catch (e) {   }
   }
   const getFileResponse = `https://api.telegram.org/file/bot${TG_BOT_TOKEN}/${filePath}`;
@@ -1602,7 +1626,7 @@ async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN, ctx) {
   }
   return responseToCache;
 }
-async function handleBingImagesRequest(ctx) {
+async function handleBingImagesRequest(request, ctx) {
   const cache = caches.default;
   const cacheKey = new Request('https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=5');
   const cachedResponse = await cache.match(cacheKey);
@@ -1638,9 +1662,6 @@ async function handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD) 
     if (deletedCount === 0) {
       return jsonResponse({ message: '未找到要删除的项' }, 404);
     }
-    try {
-      await DATABASE.prepare(`UPDATE qr_slots SET url = NULL, updated_at = ? WHERE url IN (${placeholders})`).bind(Date.now(), ...keysToDelete).run();
-    } catch (_) {   }
     const cache = caches.default;
     await Promise.allSettled(keysToDelete.map(async (url) => {
       const cacheKey = new Request(url);
@@ -1708,15 +1729,12 @@ async function handleDeleteQrSlot(DATABASE, id) {
   await DATABASE.prepare('DELETE FROM qr_slots WHERE id = ?').bind(id).run();
   let removedMedia = false;
   if (row.url) {
-    const stillUsed = await DATABASE.prepare('SELECT COUNT(*) AS c FROM qr_slots WHERE url = ?').bind(row.url).first();
-    if (!stillUsed || !stillUsed.c) {
-      await DATABASE.prepare('DELETE FROM media WHERE url = ?').bind(row.url).run();
-      removedMedia = true;
-      const cache = caches.default;
-      const cacheKey = new Request(row.url);
-      const cachedResponse = await cache.match(cacheKey);
-      if (cachedResponse) await cache.delete(cacheKey);
-    }
+    await DATABASE.prepare('DELETE FROM media WHERE url = ?').bind(row.url).run();
+    removedMedia = true;
+    const cache = caches.default;
+    const cacheKey = new Request(row.url);
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) await cache.delete(cacheKey);
   }
   return jsonResponse({ ok: true, removedMedia: removedMedia });
 }
@@ -1751,13 +1769,6 @@ async function handleQrSlotPage(DATABASE, slotId, domain) {
   if (!row) {
     const html = head + '<div class="box"><h2>二维码不存在或已失效</h2><p class="sub">请让照片提供方重新生成一个新的二维码。</p></div>' + foot;
     return new Response(html, { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...HTML_SECURITY_HEADERS } });
-  }
-  if (row.url) {
-    const mediaRow = await getMediaRow(DATABASE, row.url);
-    if (!mediaRow) {
-      try { await DATABASE.prepare('UPDATE qr_slots SET url = NULL, updated_at = ? WHERE id = ?').bind(Date.now(), slotId).run(); } catch (_) {   }
-      row.url = null;
-    }
   }
   if (row.url) {
     const safeUrl = escapeHtml(row.url);
@@ -2018,8 +2029,7 @@ async function handleQrManagePage(DATABASE, domain) {
   }
   function makeMatrix(text){
     if(matCache[text])return matCache[text];
-    if(qrcode.stringToBytesFuncs&&qrcode.stringToBytesFuncs['UTF-8'])qrcode.stringToBytes=qrcode.stringToBytesFuncs['UTF-8'];
-    var qr=qrcode(0,'H'); qr.addData(text,'Byte'); qr.make();
+    var qr=qrcode(0,'H'); qr.addData(text); qr.make();
     var n=qr.getModuleCount(), m=[];
     for(var r=0;r<n;r++){ m[r]=[]; for(var c=0;c<n;c++){ m[r][c]=qr.isDark(r,c); } }
     matCache[text]=m;
@@ -2042,7 +2052,6 @@ async function handleQrManagePage(DATABASE, domain) {
     for(var r=0;r<n;r++){
       for(var c=0;c<n;c++){
         if(!matrix[r][c])continue;
-        if((r<7&&c<7)||(r<7&&c>=n-7)||(r>=n-7&&c<7)){ ctx.fillRect(x+(c+margin)*cell, y+(r+margin)*cell, cell, cell); continue; }
         ctx.beginPath();
         ctx.arc(x+(c+margin)*cell+cell/2, y+(r+margin)*cell+cell/2, rad, 0, Math.PI*2);
         ctx.fill();
