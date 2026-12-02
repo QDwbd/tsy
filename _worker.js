@@ -2029,7 +2029,8 @@ async function handleQrManagePage(DATABASE, domain) {
   }
   function makeMatrix(text){
     if(matCache[text])return matCache[text];
-    var qr=qrcode(0,'H'); qr.addData(text); qr.make();
+    if(qrcode.stringToBytesFuncs&&qrcode.stringToBytesFuncs['UTF-8'])qrcode.stringToBytes=qrcode.stringToBytesFuncs['UTF-8'];
+    var qr=qrcode(0,'H'); qr.addData(text,'Byte'); qr.make();
     var n=qr.getModuleCount(), m=[];
     for(var r=0;r<n;r++){ m[r]=[]; for(var c=0;c<n;c++){ m[r][c]=qr.isDark(r,c); } }
     matCache[text]=m;
@@ -2052,6 +2053,7 @@ async function handleQrManagePage(DATABASE, domain) {
     for(var r=0;r<n;r++){
       for(var c=0;c<n;c++){
         if(!matrix[r][c])continue;
+        if((r<7&&c<7)||(r<7&&c>=n-7)||(r>=n-7&&c<7)){ ctx.fillRect(x+(c+margin)*cell, y+(r+margin)*cell, cell, cell); continue; }
         ctx.beginPath();
         ctx.arc(x+(c+margin)*cell+cell/2, y+(r+margin)*cell+cell/2, rad, 0, Math.PI*2);
         ctx.fill();
