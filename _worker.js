@@ -108,7 +108,7 @@ async function ensureSchema(DATABASE) {
         catch (_) {   }
       }
       for (const idx of [
-        'CREATE UNIQUE INDEX IF NOT EXISTS idx_media_sha256 ON media(sha256)',
+        'DROP INDEX IF EXISTS idx_media_sha256',
         'CREATE INDEX IF NOT EXISTS idx_media_created_at ON media(created_at DESC)',
         'CREATE INDEX IF NOT EXISTS idx_qr_slots_created_at ON qr_slots(created_at DESC)',
       ]) {
@@ -1484,12 +1484,6 @@ async function fetchMediaData(DATABASE, page = 1, per = 50) {
     return { items, total, page, per, totalPages };
   }
 }
-async function findMediaBySha256(DATABASE, sha256) {
-  try {
-    const row = await DATABASE.prepare('SELECT url FROM media WHERE sha256 = ?').bind(sha256).first();
-    return row ? row.url : null;
-  } catch (e) { return null; }
-}
 async function insertMediaRow(DATABASE, row) {
   try {
     await DATABASE.prepare('INSERT INTO media (url, fileId, sha256, size, mime, created_at, file_path, file_path_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL) ON CONFLICT(url) DO NOTHING').bind(row.url, row.fileId, row.sha256, row.size, row.mime, row.created_at).run();
@@ -1532,8 +1526,6 @@ async function uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID)
   const sha256 = await sha256Hex(arrayBuffer);
   const fileExtension = getSafeFileExtension(file, arrayBuffer);
   const mime = EXT_TO_MIME[fileExtension];
-  const existingUrl = await findMediaBySha256(DATABASE, sha256);
-  if (existingUrl) return existingUrl;
   const uploadFormData = new FormData();
   uploadFormData.append("chat_id", TG_CHAT_ID);
   uploadFormData.append("document", new File([arrayBuffer], file.name, { type: file.type || mime }));
@@ -1553,13 +1545,7 @@ async function uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID)
   else if (responseData.result.sticker) fileId = responseData.result.sticker.file_id;
   else { console.error('Telegram 返回无 fileId:', responseData); throw clientError(502, '上传到 Telegram 失败，请稍后重试'); }
   const imageURL = `https://${domain}/${Date.now()}-${sha256.slice(0, 12)}-${crypto.randomUUID().slice(0, 8)}.${fileExtension}`;
-  try {
-    await insertMediaRow(DATABASE, { url: imageURL, fileId, sha256, size: file.size, mime, created_at: Date.now() });
-  } catch (e) {
-    const dupUrl = await findMediaBySha256(DATABASE, sha256);
-    if (dupUrl) return dupUrl;
-    throw e;
-  }
+  await insertMediaRow(DATABASE, { url: imageURL, fileId, sha256, size: file.size, mime, created_at: Date.now() });
   return imageURL;
 }
 async function fetchTelegramFilePath(fileId, TG_BOT_TOKEN) {
