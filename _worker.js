@@ -1478,9 +1478,15 @@ async function insertMediaRow(DATABASE, row) {
 }
 async function getMediaRow(DATABASE, url) {
   try {
-    return await DATABASE.prepare('SELECT url, fileId, sha256, size, mime, created_at, file_path, file_path_at FROM media WHERE url = ?').bind(url).first();
+    const exact = await DATABASE.prepare('SELECT url, fileId, sha256, size, mime, created_at, file_path, file_path_at FROM media WHERE url = ?').bind(url).first();
+    if (exact) return exact;
+  } catch (e) {   }
+  let path = url;
+  try { path = new URL(url).pathname; } catch (_) {   }
+  try {
+    return await DATABASE.prepare('SELECT url, fileId, sha256, size, mime, created_at, file_path, file_path_at FROM media WHERE instr(url, ?) > 0').bind(path).first();
   } catch (e) {
-    return await DATABASE.prepare('SELECT url, fileId FROM media WHERE url = ?').bind(url).first();
+    return await DATABASE.prepare('SELECT url, fileId FROM media WHERE instr(url, ?) > 0').bind(path).first();
   }
 }
 async function handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASSWORD, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
@@ -1568,7 +1574,7 @@ async function handleImageRequest(request, DATABASE, TG_BOT_TOKEN, ctx) {
   if (!filePath) {
     filePath = await fetchTelegramFilePath(fileId, TG_BOT_TOKEN);
     try {
-      await DATABASE.prepare('UPDATE media SET file_path = ?, file_path_at = ? WHERE url = ?').bind(filePath, Date.now(), requestedUrl).run();
+      await DATABASE.prepare('UPDATE media SET file_path = ?, file_path_at = ? WHERE url = ?').bind(filePath, Date.now(), result.url).run();
     } catch (e) {   }
   }
   const getFileResponse = `https://api.telegram.org/file/bot${TG_BOT_TOKEN}/${filePath}`;
