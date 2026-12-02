@@ -1662,6 +1662,9 @@ async function handleDeleteImagesRequest(request, DATABASE, USERNAME, PASSWORD) 
     if (deletedCount === 0) {
       return jsonResponse({ message: '未找到要删除的项' }, 404);
     }
+    try {
+      await DATABASE.prepare(`UPDATE qr_slots SET url = NULL, updated_at = ? WHERE url IN (${placeholders})`).bind(Date.now(), ...keysToDelete).run();
+    } catch (_) {   }
     const cache = caches.default;
     await Promise.allSettled(keysToDelete.map(async (url) => {
       const cacheKey = new Request(url);
@@ -1729,12 +1732,15 @@ async function handleDeleteQrSlot(DATABASE, id) {
   await DATABASE.prepare('DELETE FROM qr_slots WHERE id = ?').bind(id).run();
   let removedMedia = false;
   if (row.url) {
-    await DATABASE.prepare('DELETE FROM media WHERE url = ?').bind(row.url).run();
-    removedMedia = true;
-    const cache = caches.default;
-    const cacheKey = new Request(row.url);
-    const cachedResponse = await cache.match(cacheKey);
-    if (cachedResponse) await cache.delete(cacheKey);
+    const stillUsed = await DATABASE.prepare('SELECT COUNT(*) AS c FROM qr_slots WHERE url = ?').bind(row.url).first();
+    if (!stillUsed || !stillUsed.c) {
+      await DATABASE.prepare('DELETE FROM media WHERE url = ?').bind(row.url).run();
+      removedMedia = true;
+      const cache = caches.default;
+      const cacheKey = new Request(row.url);
+      const cachedResponse = await cache.match(cacheKey);
+      if (cachedResponse) await cache.delete(cacheKey);
+    }
   }
   return jsonResponse({ ok: true, removedMedia: removedMedia });
 }
