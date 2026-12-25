@@ -3,8 +3,6 @@ const MEDIA_CACHE_TTL = 60 * 60 * 24 * 365;
 const BING_CACHE_TTL = 60 * 60 * 6;
 const FILE_PATH_TTL_MS = 60 * 60 * 1000;
 const MAX_LOCAL_CACHE_ITEMS = 100;
-const UPLOAD_RATE_LIMIT_WINDOW_MS = 60 * 1000;
-const UPLOAD_RATE_LIMIT_MAX = 5;
 const FAVICON_DATA_URI = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E4%B8%87%3C/text%3E%3C/svg%3E";
 const HTML_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -36,23 +34,6 @@ function putCache(ctx, cache, key, response) {
     if (ctx && typeof ctx.waitUntil === 'function') { ctx.waitUntil(cache.put(key, response).catch(() => {})); return Promise.resolve(); }
   } catch (_) {   }
   return cache.put(key, response).catch(() => {});
-}
-const uploadRateLimitStore = new Map();
-function getClientIp(request) {
-  const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || '';
-  return ip.split(',')[0].trim() || 'unknown';
-}
-function checkUploadRateLimit(request, route) {
-  const now = Date.now();
-  const key = getClientIp(request) + ':' + route;
-  let hits = uploadRateLimitStore.get(key) || [];
-  hits = hits.filter(t => now - t < UPLOAD_RATE_LIMIT_WINDOW_MS);
-  if (hits.length >= UPLOAD_RATE_LIMIT_MAX) { uploadRateLimitStore.set(key, hits); return false; }
-  hits.push(now); uploadRateLimitStore.set(key, hits);
-  if (uploadRateLimitStore.size > 5000) {
-    for (const [k, v] of uploadRateLimitStore) if (!v.length || now - v[v.length - 1] >= UPLOAD_RATE_LIMIT_WINDOW_MS) uploadRateLimitStore.delete(k);
-  }
-  return true;
 }
 async function sha256Hex(arrayBuffer) {
   const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
@@ -1505,9 +1486,6 @@ async function handleUploadRequest(request, DATABASE, enableAuth, USERNAME, PASS
       const authErr = requireAuth(request, USERNAME, PASSWORD);
       if (authErr) return authErr;
     }
-    if (!checkUploadRateLimit(request, 'upload')) {
-      return jsonResponse({ error: '上传过于频繁，请稍后再试' }, 429);
-    }
     const formData = await request.formData();
     const file = formData.get('file');
     const url = await uploadMediaFile(file, DATABASE, domain, TG_BOT_TOKEN, TG_CHAT_ID);
@@ -1726,9 +1704,6 @@ async function handleDeleteQrSlot(DATABASE, id) {
 }
 async function handleQrSlotUpload(request, DATABASE, id, domain, TG_BOT_TOKEN, TG_CHAT_ID) {
   try {
-    if (!checkUploadRateLimit(request, 'qr-upload')) {
-      return jsonResponse({ error: '上传过于频繁，请稍后再试' }, 429);
-    }
     const row = await DATABASE.prepare('SELECT url FROM qr_slots WHERE id = ?').bind(id).first();
     if (!row) return jsonResponse({ error: '二维码不存在或已失效' }, 404);
     if (row.url) return jsonResponse({ error: '该二维码已经对应了一个内容了，不能再次上传。' }, 400);

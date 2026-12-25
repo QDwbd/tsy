@@ -17,7 +17,6 @@
 - **一码一物二维码**：一个二维码对应一份内容（照片/语音/视频），先扫先得，一个码只存一份，扫码即可上传、再扫即可查看。二维码在浏览器端用 `qrcode-generator 1.4.4` 即时生成（纠错级别 H），支持渐变配色、整版多码合成一张大图、单码 900px PNG 下载。
 - **缓存与加速**：媒体回源后进 Cloudflare 边缘缓存，`Cache-Control: public, max-age=31536000, immutable`；Telegram `file_path` 在库里缓存 1 小时；Bing 背景缓存 6 小时；直链支持 `Range` 请求，视频/音频可边下边播、拖进度。
 - **访问控制**：管理后台、二维码管理、删除接口始终需要 HTTP Basic 认证（`USERNAME` / `PASSWORD`）；公开上传只在 `ENABLE_AUTH=true` 时才要求认证。
-- **上传限流**：按 IP + 接口限流，每分钟最多 5 次（首页上传与扫码上传分开计数），超限返回 429。
 
 ## 🗺 路由总览
 
@@ -135,7 +134,7 @@ CREATE INDEX IF NOT EXISTS idx_qr_slots_created_at ON qr_slots(created_at DESC);
 - 图片：`jpg jpeg png gif webp`
 - 视频：`mp4 webm mov`
 - 音频：`mp3 wav ogg oga m4a aac flac opus weba`
-- 单文件大小限制：**20MB**；每 IP 每分钟最多上传 5 次
+- 单文件大小限制：**20MB**
 - 扩展名、MIME 类型、文件头三者必须一致，否则会报“文件类型与扩展名不匹配”或“文件内容与扩展名不匹配”
 
 ## 2. 点击录音（录音上传）
@@ -183,7 +182,6 @@ CREATE INDEX IF NOT EXISTS idx_qr_slots_created_at ON qr_slots(created_at DESC);
 - **上传提示“仅支持图片、视频或音频格式的文件。”** → 文件的 MIME 类型不在图片/视频/音频范围内，请确认格式属于上表。
 - **提示“文件必须≤20MB”** → 单文件不能超过 20MB（录音同理）。
 - **提示“文件类型/内容与扩展名不匹配”** → 文件扩展名、MIME 类型、文件头三者对不上，例如把 `.png` 改名为 `.jpg`，或实际内容不是该格式。
-- **提示“上传过于频繁，请稍后再试”** → 该 IP 在 1 分钟内已上传 5 次（首页上传与扫码上传分开计数），等一分钟再试。
 - **提示“上传到 Telegram 失败，请稍后重试”** → Worker 调 Telegram `sendDocument` 失败，请检查 `TG_BOT_TOKEN` / `TG_CHAT_ID` 是否正确、Bot 是否为频道/群组管理员。
 - **访问资源 404（“资源不存在”）** → 该链接不在 `media` 表里，可能是被删除或数据未写入，重新上传即可。
 - **二维码页面报数据库错误** → 多半是 `qr_slots` 表未创建；首次请求会自动建表，确认 D1 绑定变量名是 `DATABASE` 且已重新部署。
@@ -198,7 +196,6 @@ CREATE INDEX IF NOT EXISTS idx_qr_slots_created_at ON qr_slots(created_at DESC);
 - **中文域名二维码**：二维码按 `qrcode-generator` 默认字节模式生成，中文域名 URL 扫码后可能解码乱码；且微信本身不支持中文域名，在微信内可能完全打不开。建议二维码使用 ASCII 或 Punycode 域名。
 - **管理后台删图不释放二维码槽位**：在管理后台删除媒体只删 `media` 记录，对应二维码槽位的 `url` 不会被清空，扫那个码仍会指向已删除的链接（打开 404）。要彻底清理请在 `/qr` 里删除对应槽位。
 - **删除不删 Telegram 原文件**：管理后台删除、删除二维码槽位都只删 D1 记录和边缘缓存，Telegram 频道/群组里的原消息仍在。
-- **限流是单实例内存计数**：上传限流存在 Worker 实例内存里，不跨实例共享，并发量大时同一 IP 可能在不同实例上各有计数。
 
 ---
 
